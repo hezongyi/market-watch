@@ -98,7 +98,22 @@ def seed(
     composite="chart",
     revision="rev",
     suffix="",
+    closed_interval=None,
 ):
+    manifest = {}
+    if closed_interval:
+        left, right = closed_interval
+        manifest["calendar_profile"] = {
+            "revision": "isolated-session",
+            "closures": [
+                dict(
+                    start=st.instant(left).isoformat(),
+                    end=st.instant(right).isoformat(),
+                    reason="Verified closed interval in frozen validation input",
+                    source="https://github.com/hezongyi/market-watch/blob/9472f5e3/backend/alerts/domain.py",
+                )
+            ],
+        }
     rules = dict(aggregation_calendar="ny17", symbol=symbol)
     scope = "workspace:default"
     for row in (
@@ -131,6 +146,7 @@ def seed(
             end=at,
             cursor=at,
             status="published",
+            manifest=manifest,
         ),
         st.MarketComposite(
             id=composite,

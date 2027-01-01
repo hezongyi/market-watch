@@ -197,6 +197,14 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
     symbol = step.intent.symbol
     contract = next((r for r in snap.get("instruments", []) if r["symbol"] == symbol), None)
     quote = snap.get("quotes", {}).get(symbol)
+    from .verdict import exclusions
+
+    data["excluded"] = exclusions(
+        spec.model_dump(mode="json"),
+        contract,
+        check["workflow"] if q.origin == "current" else None,
+        bool(q.candidate_version),
+    )
     if not contract or not quote or not snap.get("complete"):
         missing.append("缺少完整合约、双边报价或账户快照")
         return data
@@ -273,11 +281,26 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
     try:
         check_terminal(db, acct, revision, symbol)
         bars = managed_exit.candles_covering(db, signal, symbol, at, signal.points[0].start)
-        managed_exit.trend_window(db, signal, bars, signal.points, at)
+        from .closed_market import intervals, stable, window
+
+        data["breaks"] = intervals(db, acct, symbol, at)
+
+        data["closed_interval"] = window(db, acct, signal, bars, quote, check, at)
+        if (
+            check.get("simulated_open")
+            and q.origin == "current"
+            and not stable(db, acct, row, data, quote["observed_at"])
+        ):
+            missing.append("休市前报价与当前订单、管理或回执时间不一致")
+            return data
     except CapabilityError as exc:
         # Only expose fixed public reasons. Provider failures can include private identifiers.
         known = {
             "等待最新收盘 K 线确认",
+            "缺少休市前可核实的双边报价",
+            "无法确认下个模拟交易时段",
+            "报价时间与检查时刻冲突",
+            "当前双边报价已过期",
             "趋势线区间缺少交易柱",
             "趋势线区间有冲突或未确认的交易柱",
             "等待确认行情准备完成",

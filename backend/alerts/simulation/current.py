@@ -43,6 +43,17 @@ previous_ticket remaining_ticket tickets pending_tickets expected_order_hash dir
 
 
 def capture(db, acct, row, data, *, namespace=""):
+    from ..capabilities.context import CapabilityError
+    from ..trading.watch_scope import current
+
+    try:
+        scope = current(db, row)
+    except CapabilityError:
+        data["missing"].append("部分成交保护授权待核实")
+        return
+    if scope:
+        data["missing"].append("部分成交使用独立保护版本，无法按母版验证")
+        return
     positions = db.scalars(
         select(m.Position).where(
             m.Position.account_id == acct.id, m.Position.source_plan_id == row.id

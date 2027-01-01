@@ -14,6 +14,7 @@ class Tape:
         self.quotes = {}
         self.minutes = {}
         self.listeners = []
+        self.breaks = []
         self._closed = {}
 
     def advance(self, at):
@@ -25,6 +26,8 @@ class Tape:
         b, a = Decimal(bid), Decimal(ask)
         if not (b.is_finite() and a.is_finite() and 0 < b <= a):
             raise ValueError("Invalid spread")
+        if any(left <= self.at < right for left, right in self.breaks):
+            raise ValueError("Frozen holiday closure")
         if not scheduled_open(instant(self.at), Calendar.NY17, gold=symbol == "XAUUSD"):
             raise ValueError("Market closed")
         start, end = period(self.at, "M1", "ny17")

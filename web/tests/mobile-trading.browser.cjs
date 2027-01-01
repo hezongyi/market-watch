@@ -223,8 +223,8 @@ const server = http.createServer(async (req, res) => {
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: {...Object.fromEntries(url.searchParams), account_ids:url.searchParams.getAll('account_ids')}, method: req.method, body: raw ? JSON.parse(raw) : undefined });
  if(process.env.MOBILE_WATCH_R6 && url.pathname.startsWith('/api/trading/validations')){
-   const report={run_id:'isolated-test',version:1,plan_id:plan.id,origin:'current',created_at:Date.now(),
-     status:'completed',check:{symbol:'EURUSD',blockers:[],market_open:true},assumptions:['固定起始点差'],verdict:'passed',
+   const report={run_id:'isolated-test',mode:"quick",version:1,plan_id:plan.id,origin:'current',created_at:Date.now(),
+     status:'completed',check:{symbol:'EURUSD',timeframe:'H1',blockers:['MARKET_CLOSED'],checked_at:Date.now(),market_open:false},assumptions:['固定起始点差'],verdict:'passed',
      cases:[{code:'Q04',title:'固定止损',outcome:'passed',reason:'已核对平仓'}]};
    if(req.method==='POST')return json({...report,cases:undefined,status:'queued',verdict:undefined},202);
    if(url.pathname.endsWith('/validations'))return json({items:[report]});
@@ -955,6 +955,10 @@ const server = http.createServer(async (req, res) => {
    await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
    await dialog().getByRole('button',{name:'验证计划',exact:true}).click();
    await expect(page.locator('.oms-validation')).toContainText('模拟通过');
+   await expect(page.locator('.oms-validation')).toContainText('当前执行条件');
+   await expect(page.locator('.oms-validation')).toContainText('休市等待');
+   await expect(page.locator('.oms-validation')).toContainText('模拟执行结果');
+   await expect(page.locator('.oms-validation')).not.toContainText('异常演练');
    const validation=requests.find(r=>r.path==='/api/trading/validations'&&r.method==='POST');
    assert.equal(validation.body.origin,'current');
    assert.equal(validation.body.snapshot.sequence,21);
@@ -969,6 +973,7 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.getByRole('button',{name:'更多计划操作'}).click();
    await dialog().getByRole('button',{name:'计划验证记录'}).click();
+   await expect(page.locator('.oms-validation')).not.toContainText('账户联合演练');
    await page.locator('.oms-validation').getByText(/EURUSD/).first().click();
    await expect(page.locator('.oms-validation')).toContainText('已核对平仓');
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');

@@ -128,6 +128,7 @@ type Report = {
   created_at: number;
   origin: string;
   error?: string;
+  missing?: string[];
   check: {
     symbol: string;
     direction?: string;
@@ -137,6 +138,9 @@ type Report = {
     blockers: string[];
     stamp?: { captured_at: number };
     checked_at: number;
+    last_bar_end?: number;
+    missing_period?: number[];
+    simulated_open?: number;
     market_open?: boolean;
   };
   assumptions: string[];
@@ -231,38 +235,29 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
     mode: NonNullable<Report["mode"]> = "quick",
     range?: RangeInput,
   ) {
-    if (!original && !plan && mode !== "account") return;
+    if (mode === "account" || mode === "fault" || (!original && !plan)) return;
     const source = original
       ? { source_run_id: original }
       : range
         ? { plan_id: plan!.id, ...range }
-        : mode === "account"
-          ? {
-              snapshot: {
-                guard: account.validation_guard,
-                generation: account.generation,
-                sequence: account.sequence,
-                captured_at: account.snapshot.captured_at,
-              },
-            }
-          : draft
-            ? { draft_spec: plan!.spec }
-            : {
-                plan_id: plan!.id,
-                version: current ? plan!.approved_version : plan!.version,
-                ...(candidate ? { candidate_version: plan!.version } : {}),
-                ...(current
-                  ? {
-                      origin: "current",
-                      snapshot: {
-                        guard: account.validation_guard,
-                        generation: account.generation,
-                        sequence: account.sequence,
-                        captured_at: account.snapshot.captured_at,
-                      },
-                    }
-                  : {}),
-              };
+        : draft
+          ? { draft_spec: plan!.spec }
+          : {
+              plan_id: plan!.id,
+              version: current ? plan!.approved_version : plan!.version,
+              ...(candidate ? { candidate_version: plan!.version } : {}),
+              ...(current
+                ? {
+                    origin: "current",
+                    snapshot: {
+                      guard: account.validation_guard,
+                      generation: account.generation,
+                      sequence: account.sequence,
+                      captured_at: account.snapshot.captured_at,
+                    },
+                  }
+                : {}),
+            };
     show(true);
     pick("");
     seek(0);
@@ -313,6 +308,20 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
     }, 1200);
     return () => clearInterval(timer);
   }, [open, report, busy, error]);
+  const diagnostic = report?.mode === "account" || report?.mode === "fault";
+  const commonGap =
+    report?.mode === "quick" &&
+    report.missing?.length &&
+    report.cases?.length &&
+    report.cases.some((c) => c.outcome === "unknown") &&
+    report.cases
+      .filter((c) => c.outcome !== "excluded")
+      .every(
+        (c) =>
+          c.outcome === "unknown" && c.reason === report.missing?.join("；"),
+      )
+      ? report.missing
+      : undefined;
   const cases = [...(report?.cases || [])].sort(
     (a, b) =>
       ["failed", "unknown", "not_triggered", "passed", "excluded"].indexOf(
@@ -373,15 +382,6 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     run={(mode, range) => launch(undefined, mode, range)}
                   />
                 )}
-                {!plan && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => launch(undefined, "account")}
-                  >
-                    账户联合演练
-                  </Button>
-                )}
                 {!rows.length && !error && <p>暂无验证记录</p>}
                 {rows.map((r) => (
                   <button
@@ -423,7 +423,8 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
             {report && !scenario && (
               <>
                 <strong>
-                  {report.check.symbol} · {title(report)}
+                  {report.check.symbol} · {report.check.timeframe}{" "}
+                  {report.mode !== "quick" && title(report)}
                 </strong>
                 {historyLabel(report.mode) ? (
                   <>
@@ -497,7 +498,9 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                           快照 {time(report.check.stamp.captured_at)} ·{" "}
                         </small>
                       )}
-                      验证时检查 ·{" "}
+                      <strong>当前执行条件</strong> ·{" "}
+                      {time(report.check.checked_at)}
+                      <br />
                       {report.check.blockers
                         .map((code) => issues[code] ?? code)
                         .join("、") || "未发现阻断项"}
@@ -525,35 +528,68 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     ))}
                   </details>
                 )}
+                {report.mode === "quick" && (
+                  <section aria-live="polite">
+                    <strong>模拟执行结果 · {title(report)}</strong>
+                    {report.check.last_bar_end && (
+                      <small>
+                        已确认收盘柱截至 {time(report.check.last_bar_end)}
+                      </small>
+                    )}
+                    {report.check.simulated_open && (
+                      <small>
+                        模拟开市 {time(report.check.simulated_open)}
+                      </small>
+                    )}
+                  </section>
+                )}
                 <small>{report.assumptions.join(" · ")}</small>
-                {cases.map((c) => (
-                  <button
-                    type="button"
-                    disabled={busy || c.outcome === "excluded"}
-                    key={c.code}
-                    onClick={() => read(report.run_id, c.code)}
-                  >
-                    {c.title} · {labels[c.outcome]}
-                    <small>{c.reason}</small>
-                  </button>
-                ))}
+                {commonGap ? (
+                  <section>
+                    <p>{commonGap.join("、")}</p>
+                    {report.check.missing_period && (
+                      <small>
+                        待核实时段{" "}
+                        {report.check.missing_period.map(time).join(" 至 ")}
+                      </small>
+                    )}
+                    <small>
+                      请先核实以上资料，再按当前版本重新验证。原计划未更改。
+                    </small>
+                    <details>
+                      <summary>
+                        受影响的{" "}
+                        {cases.filter((c) => c.outcome === "unknown").length} 项
+                      </summary>
+                      {cases
+                        .filter((c) => c.outcome === "unknown")
+                        .map((c) => (
+                          <p key={c.code}>{c.title}</p>
+                        ))}
+                    </details>
+                  </section>
+                ) : (
+                  <>
+                    {cases.map((c) => (
+                      <button
+                        type="button"
+                        disabled={busy || c.outcome === "excluded"}
+                        key={c.code}
+                        onClick={() => read(report.run_id, c.code)}
+                      >
+                        {c.title} · {labels[c.outcome]}
+                        <small>{c.reason}</small>
+                      </button>
+                    ))}
+                  </>
+                )}
                 {error && (
                   <Button type="button" onClick={() => read(report.run_id)}>
                     重新读取
                   </Button>
                 )}
-                {!waiting(report) && (
+                {!waiting(report) && !diagnostic && (
                   <>
-                    {plan && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() => launch(undefined, "fault")}
-                      >
-                        异常演练
-                      </Button>
-                    )}
                     {plan && (
                       <Button
                         type="button"

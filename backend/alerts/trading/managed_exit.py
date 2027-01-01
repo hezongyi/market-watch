@@ -176,9 +176,8 @@ def preview_trend(db, acct, q, at):
     return dict(value=format(value,"f"),latest=q.latest,count=q.count,revision_id=q.revision_id,timeframe=q.timeframe)
 
 
-def scheduled_bars(db, source, start, end):
+def bound_calendar(db, source):
     from ..calendar_profile import closures_from
-    from ..composite_series import period
     from ..domain import calendar_from, scheduled_open
     from ..storage import HistoryVersion, MarketDataset, RealtimeMapping, instant
 
@@ -193,14 +192,24 @@ def scheduled_bars(db, source, start, end):
     profile = db.get(Instrument, target.instrument_id).calendar_profile
     historic = history.manifest.get("calendar_profile", {})
     calendars = [(calendar_from(source.calendar, p, explicit=True), closures_from(p)) for p in (historic, profile)]
+    def is_open(minute):
+        calendar, closures = calendars[int(minute >= revision.seam)]
+        return scheduled_open(instant(minute), calendar, closures=closures)
+
+    return is_open
+
+
+def scheduled_bars(db, source, start, end):
+    from ..composite_series import period
+
+    is_open = bound_calendar(db, source)
     cursor = period(start, source.timeframe, source.calendar)[0]
     while cursor < end:
         left, right = period(cursor, source.timeframe, source.calendar)
         if right > end:
             break
         for minute in range(left, right, 60_000):
-            calendar, closures = calendars[int(minute >= revision.seam)]
-            if scheduled_open(instant(minute), calendar, closures=closures):
+            if is_open(minute):
                 yield left, right
                 break
         cursor = right
