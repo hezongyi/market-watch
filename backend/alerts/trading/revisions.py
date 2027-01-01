@@ -449,10 +449,10 @@ def apply(db, acct, plan, q):
         fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(revision.spec))
-    from .touch import admit
+    from .watch_policy import admit_revision
     previous = (PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
                 if plan.approved_version else None)
-    admit(acct, PlanSpec.model_validate(revision.spec), previous=previous)
+    admit_revision(db, acct, plan, PlanSpec.model_validate(revision.spec), previous)
     if revision.spec.get("management_end")=="until_flat":
         from .workflow_actions import require_capability
         require_capability(db)

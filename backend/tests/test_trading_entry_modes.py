@@ -1122,3 +1122,68 @@ def test_pending_journal_rejection_outcome(database, account_id, reason, expecte
         assert w["phase"] == expected
         assert w["group"] == "processing"
         assert not bridge.dispatch(db, acct, 1)
+
+
+def test_watch_append_r_after_pending_fill(database, account_id, tmp_path, monkeypatch):
+    from copy import deepcopy
+    from decimal import Decimal
+
+    terminal = MockTerminal(tmp_path / "filled.db", snapshot().model_dump())
+    body = pending_spec()
+    body["steps"] = body["steps"][:1]
+    entry = body["steps"][0]["intent"]
+    entry.pop("tp")
+    entry.update(lots="0.03")
+    pid = activate_pending(database, account_id, terminal, body)["id"]
+    roundtrip(database, account_id, terminal)
+    for name in ("oms_watch_accounts", "oms_touch_accounts"):
+        monkeypatch.setattr(settings, name, frozenset({account_id}))
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        plan = db.get(m.Plan, pid)
+        candidate = deepcopy(db.get(m.Revision, (pid, 1)).spec)
+        candidate.update(management_end="until_flat", expires_at=None)
+        for n in range(1, 5):
+            step = steps()[1 if n == 1 else 3]
+            step["id"] = f"r{n}"
+            step["condition"]["threshold"] = str(n)
+            step["intent"]["max_loss_usd"] = entry["max_loss_usd"]
+            if n in (2, 3):
+                step["intent"]["original_fraction"] = "1/3"
+            if n == 4:
+                step["intent"].pop("original_fraction")
+                step["intent"]["close_remaining"] = True
+            candidate["steps"].append(step)
+        request = s.SavePlan(account_id=account_id, plan_id=pid, expected_version=1,
+                             idempotency_key="append", spec=candidate)
+        with pytest.raises(CapabilityError) as exc:
+            service.save_plan(db, acct, request)
+        assert exc.value.code == "DEPENDENCY_PENDING"
+        snap = terminal.snapshot()
+        snap["orders"][0].update(status="position", order_type="sell")
+        snap.update(sequence=acct.sequence + 1, captured_at=now_ms())
+        terminal.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+        terminal.db.commit()
+        bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
+        saved = service.save_plan(db, acct, request)
+        quote(acct, "1.10000")
+        check = service.preview(db, acct, plan)
+        assert not check["issues"]
+        assert [Decimal(x["lots"]) for x in check["steps"][2:]] == [Decimal("0.01")] * 3
+        service.apply_plan(db, acct, s.ApplyPlan(account_id=acct.id, plan_id=pid, version=2,
+            approved_version=1, digest=saved["digest"], review_digest=check["review_digest"],
+            idempotency_key="apply-r"))
+        assert len(list(db.scalars(select(m.Command)))) == 1
+    for n in range(1, 5):
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            quote(acct, str(Decimal("1.10200") - Decimal("0.002") * n))
+            management.tick(db, acct)
+        frame, _ = roundtrip(database, account_id, terminal)
+        payload = frame["payload"]
+        if n == 1:
+            assert payload["action"] == "modify" and Decimal(payload["sl"]) == Decimal("1.102")
+        else:
+            assert payload["action"] == "close" and Decimal(payload["lots"]) == Decimal("0.01")
+    assert not terminal.snapshot()["orders"]
+    terminal.close()

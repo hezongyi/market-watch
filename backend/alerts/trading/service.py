@@ -971,7 +971,7 @@ def save_plan(db, acct, q):
     from .entry_preparation import mode, require_single_entry
 
     require_single_entry(q.spec)
-    from .touch import admit
+    from .watch_policy import admit_revision
     if q.spec.touch and q.opening_choice:
         fail("TOUCH_ONLY", "触价挂单不支持开市补入")
     if q.spec.management_end=="until_flat":
@@ -983,7 +983,7 @@ def save_plan(db, acct, q):
     existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
     previous = (PlanSpec.model_validate(db.get(m.Revision, (existing.id, existing.approved_version)).spec)
                 if existing and existing.approved_version else None)
-    admit(acct, q.spec, draft=True, previous=previous)
+    admit_revision(db, acct, existing, q.spec, previous, draft=True)
     if q.entry_terms:
         terms = q.entry_terms
         if not mode(q.spec) or not q.spec.entry_deadline or (existing and existing.approved_version):
