@@ -28,7 +28,7 @@ async function tests() {
           }));
           b.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
             contents:
-              "export const readBars=async()=>globalThis.fixtureRows; export const useEntryBars=()=>{}",
+              "export const readBarsWith=async()=>globalThis.fixtureRows; export const readBars=async()=>globalThis.fixtureRows; export const useEntryBars=()=>{}",
           }));
         },
       },

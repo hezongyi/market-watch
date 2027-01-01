@@ -1353,9 +1353,9 @@ def test_mt4_locks_account_live_rows_before_first_publication(pg, monkeypatch):
 
 
 def test_validation_slot_and_expiry_do_not_change_trading(pg):
-    from sqlalchemy.exc import IntegrityError
-    from alerts.simulation.retention import collect, TRACE_TTL
+    from alerts.simulation.retention import TRACE_TTL, collect
     from alerts.storage import now_ms
+    from sqlalchemy.exc import IntegrityError
 
     engine, factory = pg
     Base.metadata.create_all(engine)

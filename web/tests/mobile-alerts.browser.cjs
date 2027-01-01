@@ -466,6 +466,8 @@ const server = http.createServer(async (req, res) => {
   };
   try {
     await page.goto("http://127.0.0.1:" + server.address().port + "/m/alerts");
+    // Initial session expiry clears credentials entered during startup.
+    await expect(page.getByRole("button", { name: "登录", exact: true })).toBeEnabled();
     await page.getByLabel("密码", { exact: true }).fill("test");
     await page.getByRole("button", { name: "登录", exact: true }).click();
     await expect(
