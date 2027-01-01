@@ -546,8 +546,8 @@ def state(db, acct, query=None, *, workflow_view=False):
     except CapabilityError:
         continuous = False
     from .touch import enabled
-    from .watch_policy import enabled as watch_enabled
     from .validation_stamp import validation_guard
+    from .watch_policy import enabled as watch_enabled
     return {**account_summary(acct), "validation_guard": validation_guard(db, acct), "watch_v1": watch_enabled(acct), **({"watch_health": watch_health(db, acct)} if watch_enabled(acct) else {}), "touch_entry_v1": enabled(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
