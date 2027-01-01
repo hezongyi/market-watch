@@ -540,7 +540,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
           </>}
         </section>:<section>
           <ManagementRow icon={Layers} title="管理持仓" disabled={busy} onClick={() => navigate("positions")}/>
-          {plan.spec.entry_policy&&<PlanValidation account={account} plan={plan} current={!!plan.approved_version && (positions.length>0||Number(progress?.pending)>0)}/>}
+          {(plan.spec.entry_policy||positions.length>0||Number(progress?.pending)>0)&&<PlanValidation account={account} plan={plan} current={!!plan.approved_version && (positions.length>0||Number(progress?.pending)>0)}/>}
           <ManagementRow icon={Pencil} title="调整计划" hint={watchEntry && Number(progress?.pending)>0 ?
             "可先编辑。重新批准前须暂停新增并核实全部撤单，原票仍可能成交" : undefined} disabled={disabled || busy} onClick={() => watchEntry || editorDraft || (actions && !actions.positions && plan.entry_preparation && restoreEntry(plan) && !terminal) ? editDraft(plan) : navigate("edit")}/>
           {canTransfer && !stopped && positions.length > 0 &&

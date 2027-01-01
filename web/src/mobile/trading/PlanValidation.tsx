@@ -142,6 +142,13 @@ type Report = {
     missing_period?: number[];
     simulated_open?: number;
     market_open?: boolean;
+    workflow?: {
+      watch_reliable?: boolean;
+      tickets?: number;
+      protected?: number;
+      positions?: number;
+      pending?: number;
+    };
   };
   assumptions: string[];
   cases?: {
@@ -502,9 +509,23 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                       {time(report.check.checked_at)}
                       <br />
                       {report.check.blockers
-                        .map((code) => issues[code] ?? code)
+                        .map((code) =>
+                          code === "QUOTE_STALE" &&
+                          report.check.market_open === false
+                            ? "休市期间无新报价"
+                            : (issues[code] ?? code),
+                        )
                         .join("、") || "未发现阻断项"}
                     </p>
+                    {report.origin === "current" &&
+                      report.check.workflow?.watch_reliable && (
+                        <small>
+                          持仓 {report.check.workflow.positions} · 挂单{" "}
+                          {report.check.workflow.pending} · 已设止损{" "}
+                          {report.check.workflow.protected}/
+                          {report.check.workflow.tickets} 票
+                        </small>
+                      )}
                     <small>
                       报价{" "}
                       {report.check.quote_at
