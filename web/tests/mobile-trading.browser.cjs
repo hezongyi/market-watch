@@ -2489,7 +2489,7 @@ const server = http.createServer(async (req, res) => {
    account.page=null;
    await page.reload(); await trade.getByRole('tab',{name:'计划',exact:true}).click();
    const sections=trade.locator('.plan-list > section');
-   await expect(sections.first().locator('.plan-status')).toHaveText(['回执待核对','待核对','待核对','修改待批准']);
+   await expect(sections.first().locator('.plan-status')).toHaveText(['回执待核对','待核对','结局待核对','待核对','修改待批准']);
    await expect(sections.first()).toContainText('当前批准版本 v1');
    await expect(sections.nth(1).locator('.plan-status')).toHaveText(['已挂单','等待回执']);
    await expect(sections.nth(1)).toContainText('等待有效报价');
