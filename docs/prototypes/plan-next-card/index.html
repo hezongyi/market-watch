@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>计划详情 · 下一步｜Market Watch</title>
+<style>
+*{box-sizing:border-box}body{--bg:#101317;--surface:#1a1f27;--top:#202734;--fg:#eef2fa;--sub:#a6b3c6;--edge:#303b4d;--blue:#95b8ff;--green:#51d9b7;--red:#ff8189;--gold:#f2bf72;color-scheme:dark;margin:0;background:var(--bg);color:var(--fg);font:1rem/1.5 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+body.light{--bg:#f3f6fb;--surface:#fff;--top:#f5f9ff;--fg:#172540;--sub:#536682;--edge:#d6dfed;--blue:#285fca;--green:#007d69;--red:#bb3549;--gold:#96510d;color-scheme:light}
+button,select{font:inherit;color:inherit;border:0;background:none;cursor:pointer;min-width:0;padding:0;text-align:inherit}button:hover{filter:brightness(1.12)}:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+header,.row,nav,.tools{display:flex;align-items:center;justify-content:space-between;gap:8px}header{padding:15px 0;border-bottom:1px solid var(--edge)}header b{letter-spacing:.02em}.tools button,.close,nav button{font-size:.84rem;background:var(--surface);padding:8px 12px;border-radius:10px;border:1px solid var(--edge)}
+main{max-width:894px;margin:auto;padding:0 24px 30px}.layout{display:grid;grid-template-columns:242px 1fr;gap:6%;padding-top:28px}aside{max-height:calc(100dvh - 124px);overflow:auto;scrollbar-width:thin;padding-right:12px}small,.muted,.row label{color:var(--sub);font-size:.8rem}aside small{display:block;margin:15px 10px 5px}aside small:first-child{margin-top:0}aside button{display:block;border-radius:10px;color:var(--sub);font-size:.92rem;padding:9px 12px;width:100%}aside i{font-style:normal;opacity:.72;margin-right:12px;font-size:.78rem}aside [aria-current=true],aside button:hover{background:var(--top);color:var(--blue)}article{max-width:412px;width:100%;margin:auto;margin-top:0;min-width:0}nav{display:none}select{flex:1;padding:8px;border:1px solid var(--edge);background:var(--surface);border-radius:10px;font-size:.9rem} .context{margin:0 1px 12px}.context strong{font-size:1.12rem}.context span{font-size:.86rem;color:var(--sub);margin-left:9px}
+.card,dialog{background:linear-gradient(150deg,var(--top),var(--surface) 62%);border-radius:18px;border:1px solid var(--edge);overflow:hidden;box-shadow:0 14px 40px #0000000d}
+.card>button{display:block;width:100%;padding:16px;text-align:left}.card>button+button{border-top:1px solid var(--edge)}.kicker{color:var(--tone);font-weight:600;font-size:.9rem}.kicker:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin:0 8px 1px 1px;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 12%,transparent);animation:pulse 3s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.58}}@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+h1,h2,p{margin:0}h1{font-size:1.52rem;line-height:1.32;letter-spacing:-.02em;margin:8px 0 6px}h2{font-size:1.08rem}.arrow{font-size:1.35rem;color:var(--sub);font-weight:400}.blue{color:var(--blue)}.green{color:var(--green)}.red{color:var(--red)}.gold{color:var(--gold)}.line{font-size:.87rem;color:var(--sub);display:flex;justify-content:space-between;gap:4px 10px;flex-wrap:wrap}.line+.line{margin-top:4px}.line b{color:var(--fg);font-weight:550}.track{margin:17px 2px 9px;height:6px;border-radius:12px;background:var(--edge);position:relative}.track b{display:block;width:var(--pct);height:100%;border-radius:inherit;background:var(--blue)}.track b:after{position:absolute;content:"";top:-3px;left:var(--pct);width:12px;height:12px;border-radius:50%;transform:translateX(-50%);background:var(--blue);box-shadow:0 0 0 4px color-mix(in srgb,var(--blue) 17%,transparent)}.track i{position:absolute;left:50%;top:-2px;height:10px;width:2px;background:var(--surface)}.scale{font-size:.75rem;color:var(--sub)}
+.card .chart{padding:12px 12px 8px}.chart .row{margin:0 4px}.chart small{font-size:.77rem}.graph{width:100%;display:block;margin-top:6px}.chart svg text,dialog svg text{font-family:inherit;font-weight:550}.metrics{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:6px;font-size:.92rem}.metrics span:last-child{text-align:right}.metrics small{display:block;font-size:.75rem;margin-bottom:4px}.metrics b{display:block;font-weight:620}.bottom{margin-top:9px;line-height:1.4}.caption{padding:16px 3px;font-size:.85rem;line-height:1.75;color:var(--sub)}.caption b{display:block;color:var(--fg);margin-bottom:3px}.foot{color:var(--sub);font-size:.74rem;text-align:center}dialog{color:var(--fg);padding:18px;max-height:90dvh;overflow:auto;width:min(92vw,520px)}dialog.zoom{width:min(96vw,850px);padding:12px}dialog::backdrop{background:#020711aa;backdrop-filter:blur(5px)}dialog p{margin-top:14px;font-size:.92rem}dialog .line{border-top:1px solid var(--edge);padding:12px 0;margin-top:12px}.empty{text-align:center;padding:60px 0;font-size:.86rem;color:var(--sub)}.close{color:var(--blue)}.large{font-size:125%}
+@media(max-width:730px){main{padding:0 12px 16px}header{padding:9px 0;font-size:.9rem}.tools button{padding:6px 8px}.layout{display:block;padding-top:10px}aside{display:none}nav{display:flex;margin-bottom:18px}nav button{padding:5px 13px;font-size:1.15rem}article{max-width:450px}.context{margin-bottom:9px}header small{display:none}}
+@media(max-width:360px){.card>button{padding:12px}.metrics{font-size:.82rem}.metrics small{font-size:.7rem}.card .chart{padding:9px 6px}.row{gap:4px}h1{font-size:1.32rem}}@media(max-width:410px){.large .metrics{grid-template-columns:1fr 1fr}.large .metrics span:last-child{grid-column:1/-1;display:flex;justify-content:space-between}.large .context{flex-wrap:wrap}.large header b{font-size:.77rem}}
+</style>
+<main><header><div><b>计划详情 · 下一步</b> <small>　独立卡片预览</small></div><div class="tools"><button id="size">大字</button><button id="theme">浅色</button></div></header>
+<div class="layout"><aside></aside><article>
+<nav><button id="prev" aria-label="上一个场景">‹</button><select aria-label="选择场景"></select><button id="next" aria-label="下一个场景">›</button></nav>
+<div class="context row"></div><section class="card" aria-live="polite"></section>
+<div class="caption"></div><div class="foot">虚构计划与行情 · 点击卡片任一区域查看详情</div>
+</article></div></main>
+<dialog><div class="row"><h2></h2><button class="close">关闭</button></div><section></section></dialog>
+<script>
+const $=s=>document.querySelector(s),fmt=n=>n.toFixed(5),lot=n=>(n/100).toFixed(2),num=n=>String(n).padStart(2,'0')
+const base={qty:10,n:3,entry:1.1,sl:1.102,q:1.097,side:'Ask',sym:'EURUSD',dir:'空',frame:'H1',tone:'blue',state:'下一步',tag:'正在值守'}
+const pending={qty:0,n:0,entry:null,sl:1.44165,q:1.44289,sym:'USDCAD',dir:'多',pending:5,pn:3,order:1.44429}
+const scenes=[]
+let group
+function add(id,name,title,lines,why,data={}){scenes.push({...base,group,id,name,title,lines,why,...data})}
+group='持仓管理'
+add('exit','保本后分批平仓','平仓 0.05 手',['Ask ≤ 1.09600|当前 1.09700'],'3 笔共用一个触发条件。到达 2R 后合计平掉一半，剩余 0.05 手继续保本。',{sl:1.1,r:1.5,goal:2,levels:[['平仓',1.096]]})
+add('protect','整组移至保本','全仓移至保本',['Ask ≤ 1.09800|当前 1.09864'],'3 笔持仓共用入场价和初始风险。触发后，全组止损移至入场价 1.10000。',{q:1.09864,r:.68,goal:1,levels:[['保本',1.098]]})
+add('fixed','仅固定止损','固定止损保护中',['有效止损 1.10200|当前 Ask 1.09920'],'券商已确认全部止损。没有后续自动动作，保留实际保护价，不虚构下一步。',{q:1.0992,state:'持续值守',tone:'green'})
+add('even','保本已完成','保本保护中',['止损已移至入场价|当前 Ask 1.09700'],'全部持仓已按规则移至保本。没有下一条规则，继续管理至平仓。保本价不含交易成本。',{sl:1.1,state:'持续值守',tone:'green'})
+add('tier','分层保护','分两层调整止损',['Ask ≤ 1.09600|0.06 手 → 1.09800','Ask ≤ 1.09400|0.04 手 → 1.09600'],'两层同时有效。图上蓝线标记的是触发价，箭头后是触发后要设置的止损价。',{sl:1.1,levels:[['一层',1.096],['二层',1.094]]})
+add('mixed','并行规则','同时值守 2 项规则',['Ask ≤ 1.09600|平仓 0.04 手','Ask ≥ 1.09900|平仓 0.06 手'],'两项规则覆盖不同份额，方向相反。两项都展示，不能用现价距离预测执行顺序。',{levels:[['减仓',1.096],['回撤',1.099]]})
+add('different','异价分票','分价移至保本',['Ask ≤ 1.09800|0.06 手移至 1.10000','Ask ≤ 1.09700|0.04 手移至 1.09950'],'两组独立保护条件对应不同入场价。分别显示真实触发价，取消统一 R 进度。图中均价仅供参考。',{entry:1.0998,q:1.0987,sl:null,split:true,levels:[['保本①',1.098],['保本②',1.097]]})
+add('trail','移动止损','跟随新低下移止损',['每形成新低，止损下移|当前 Ask 1.09700','距最低价 20 点|只收紧，不放宽'],'本例按持仓期间最低 Ask 加 20 个标准点计算空单止损，下移须以券商确认为准。',{sl:1.0986,low:1.0966})
+add('all','全部退出','平掉剩余 0.04 手',['Ask ≤ 1.09400|当前 1.09500'],'此前已经平仓 0.06 手，计划已明确规定 3R 全部退出。按剩余总量展示。',{sl:1.1,qty:4,n:1,q:1.095,r:2.5,goal:3,levels:[['全平',1.094]]})
+add('add','加仓挂单','加仓 0.03 手',['Bid ≤ 1.09600|当前 Bid 1.09690','已挂 3 票 · 全成后共 0.13 手'],'加仓单和原有持仓单独统计。图中挂价是加仓触发价，持仓不预加未成交的数量。',{pending:3,pn:3,order:1.096,side:'Bid',q:1.0969,sl:1.1,ask:1.097,extra:true})
+add('bracket','止盈与止损','等待止盈或止损',['止盈 1.09400|止损 1.10200','当前 Ask 1.09700'],'同一组持仓同时设有券商止盈与止损，先成交的一侧决定退出结果。',{levels:[['止盈',1.094]]})
+group='入场与挂单'
+add('trend','趋势线滚动挂单','买入 0.05 手',['Ask ≥ 1.44429|还差 14 点','H1 趋势线 · 下次复核 15:00'],'3 票 Buy Stop 已在券商挂出。实线为当前挂价，斜线为趋势线。复核时间采用 UTC+8，券商确认前仍按原挂价展示。',{...pending,trend:true})
+add('stop','固定突破挂单','卖出 0.05 手',['Bid ≤ 1.09600|还差 10 点'],'3 票 Sell Stop 均已确认。以 Bid 触发，未成交前不显示持仓盈亏。',{qty:0,n:0,entry:null,pending:5,pn:3,order:1.096,side:'Bid',sl:1.099})
+add('limit','限价回调挂单','回调买入 0.05 手',['Ask ≤ 1.44200|还差 8.9 点'],'3 票 Buy Limit 等待回调，按券商实际挂价显示。',{...pending,order:1.442,sl:1.4405})
+add('before','等待可挂价位','等待挂单条件',['Ask 需低于 1.44409|当前 1.44415','拟买入 0.05 手 · 尚未提交'],'尚不满足券商最小距离。只画目标价，没有已挂数量，不会市价追入。',{...pending,q:1.44415,pending:0,order:null,levels:[['目标',1.44429]],before:true})
+add('replace','滚动撤换中','核对撤单结果',['原挂价 1.44429|目标 1.44460','撤单已提交 · 等待券商确认'],'旧挂单去向确定前，不把目标价当成已生效的价格，也不重复发单。',{...pending,levels:[['目标',1.44460]],unknown:true})
+add('part','部分成交与余挂','保护 0.03 手持仓',['已成交 2 票|余挂 1 票 · 0.02 手','已成交部分按原规则保护'],'入场已触发，余挂保留券商原状，不补挂、不滚动。点击底部可分开核对持仓与余挂。',{...pending,entry:1.44429,q:1.44412,qty:3,n:2,pending:2,pn:1,side:'Bid',state:'持续值守',tone:'green'})
+add('miss','突破未成交','核对入场结果',['未查到成交或余挂|不自动追单'],'只看到图表穿线，没有足够成交证据。回看挂单与券商历史，不能认定已成交。',{...pending,q:1.445,pending:0,order:null,levels:[['原挂',1.44429]],state:'需要处理',tone:'gold',tag:'待核对',before:true})
+add('sent','首仓提交中','核对挂单结果',['拟买入 0.05 手|已提交 3 票','等待券商返回挂单结果'],'目前仅确认提交请求，尚无在场票据证据。未回执的数量不能计入已挂，也不能再次下单。',{...pending,pending:0,order:null,levels:[['目标',1.44429]],before:true,waiting:true,tag:'提交中'})
+add('expire','入场规则已失效','核对失效条件',['原趋势线已失效|已确认无余挂'],'依据计划明确约定的失效条件停止入场，保留原价位供复核。未擅自将计划视为正常完成。',{...pending,pending:0,order:null,levels:[['原挂',1.44429]],before:true,state:'需要处理',tone:'gold',tag:'需要处理'})
+group='核对与收尾'
+add('receipt','交易回执未知','核对平仓结果',['已提交平仓 0.05 手|等待回执'],'持仓数量为上次确认值。等待券商对账，未确认前不重复执行，也不提前扣减持仓。',{sl:1.1,state:'待核对',tone:'gold',unknown:true})
+add('gap','部分缺少止损','核对 0.04 手止损',['已确认保护 0.06 手|另有 0.04 手未保护'],'只有两笔持仓有有效止损。图上的止损线只适用于这两笔，不能推断全仓已保护。',{q:1.099,gap:true,tag:'需要处理',state:'需要处理',tone:'gold'})
+add('stale','上次核实的快照','全仓移至保本',['触发条件 Ask ≤ 1.09800|上次 1.09864'],'页面沿用最近核实的计划规则。旧行情明确标注时间，隐藏实时进度，不弹出错误提示。',{q:1.09864,stale:true,state:'上次核实 · 14:32',tone:'sub',levels:[['保本',1.098]]})
+add('noquote','没有可用报价','等待买入 0.05 手',['Ask ≥ 1.44429|券商已挂 3 票'],'已知挂价与初始止损，缺少对应报价及 K 线。保留图表位置，不伪造行情或触发距离。',{...pending,q:null})
+add('paused','暂停新增入场','继续保护现有持仓',['新增入场已暂停|止损 1.10200'],'只暂停新增入场。已成交持仓仍持续管理，直到全部平仓。',{state:'持续值守',tone:'green'})
+add('handoff','持仓管理中断','核对持仓管理权',['尚有 0.10 手持仓|管理待恢复'],'固定止损仍由券商保留。恢复管理前需确认当前管理者，不能显示正在自动执行。',{state:'需要处理',tag:'需要处理',tone:'gold'})
+add('flat','全部平仓','计划已完成',['全部持仓已平仓|无剩余挂单'],'终态仅用于展示卡片边界。正式页面仍沿用原有结束复盘，图表定格在最后成交时刻。',{qty:0,n:0,sl:null,q:1.096,levels:[['平仓',1.096]],state:'已结束',tag:'已结束',tone:'sub',flat:true})
+let s,index
+const dialog=$('dialog')
+function graph(wide=false){
+ if(!s.q)return '<div class="empty">暂无可用 K 线<br>挂价 '+fmt(s.order)+' · 止损 '+fmt(s.sl)+'</div>'
+ const W=Math.max(255,Math.round((wide?$('dialog section'):$('.chart')).clientWidth-(wide?0:24))),H=wide?Math.min(425,Math.max(275,innerHeight*.47)):186
+ const font=document.documentElement.classList.contains('large')?13:11.5
+ const X=W-font*8.55,N=Math.min(52,Math.floor(X/7)),step=X/(N+2)
+ const levels=[]
+ function line(name,value,color='blue',dash='5 3'){if(value!=null)levels.push({name,value,color,dash})}
+ if(s.entry)line(s.split?'均价':s.order===s.entry?'成交挂价':'入场',s.entry,'sub')
+ if(s.split){line('止损①',1.1025,'red');line('止损②',1.102,'red')}
+ if(s.sl&&s.sl!==s.entry)line(s.gap?'部分止损':s.before?'拟止损':'止损',s.sl,'red')
+ if(s.sl&&s.sl===s.entry){levels[0].name='保本';levels[0].color='green'}
+ if(s.order!==s.entry)line(s.unknown?'原挂':'挂价',s.order,'blue','')
+ for(const [t,p] of s.levels||[])line(t,p)
+ if(!s.flat)line(s.stale?'上次':s.side,s.q,'fg','2 3')
+ const dir=s.dir==='空'?-1:1
+ const start=s.entry||s.q-(s.id==='limit'?-1:dir)*.00125
+ let last=start,bars=[]
+ for(let i=0;i<N;i++){
+  let t=i/(N-1),v=start+(s.q-start)*t+Math.sin(t*Math.PI)*(.00038*Math.sin(t*15)+.00022*Math.sin(t*37)+.00013*Math.sin(i*13))
+  if(s.id==='before')v=Math.max(1.44412,v);if(s.low)v=Math.max(s.low+.00014,v)
+  bars.push([last,v,Math.max(last,v)+.00006+.00011*Math.abs(Math.sin(i*2)),Math.min(last,v)-.00005-.00008*Math.abs(Math.cos(i*2))]);last=v
+ }
+ if(s.low)bars[N-3][3]=s.low
+ const values=levels.map(a=>a.value).concat(bars.flat())
+ if(s.trend)values.push(s.order+.0009)
+ const min=Math.min(...values),max=Math.max(...values)
+ const y=v=>14+(max-v)/(max-min)*(H-28)
+ let svg='<svg class="graph" role="img" aria-label="示例价格走势与计划关键价位" viewBox="0 0 '+W+' '+H+'">'
+ const path=(x1,y1,x2,y2,c,d='',sw=1)=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="var(--'+c+')" stroke-width="'+sw+'" stroke-dasharray="'+d+'"/>'
+ for(let i=0;i<5;i++)svg+=path(0,10+i*(H-20)/4,X,10+i*(H-20)/4,'edge')+path(X*i/4,6,X*i/4,H-6,'edge')
+ bars.forEach(([a,b,h,l],i)=>{
+ const x=(i+.8)*step,c=a<b?'green':'red'
+ svg+=path(x,y(h),x,y(l),c)+path(x,y(a),x,Math.abs(y(a)-y(b))<1?y(a)+1:y(b),c,'',step*.63)
+ })
+ if(s.trend)svg+=path(0,y(s.order+.0009),X,y(s.order),'gold','',1.8)
+ levels.sort((a,b)=>b.value-a.value)
+ let py=-20
+ for(const l of levels){l.pos=py=Math.max(py+font+8,y(l.value))}
+ py=H+font-2
+ for(const l of levels.slice().reverse())l.pos=py=Math.min(l.pos,py-font-8)
+ for(const {name,value,color,dash,pos} of levels){
+ const cy=y(value)
+ svg+=path(0,cy,X,cy,color,dash)+path(X,cy,X+6,pos,color)
+ svg+='<text x="'+(W-1)+'" y="'+(pos+font*.34)+'" text-anchor="end" font-size="'+font+'" fill="var(--'+color+')">'+name+' '+fmt(value)+'</text>'
+ }
+ return svg+'</svg>'
+}
+const lineRow=str=>'<div class="line">'+str.split('|').map((t,i)=>i?'<b>'+t+'</b>':'<span>'+t+'</span>').join('')+'</div>'
+function metrics(){
+ const amount=s.qty?lot(s.qty):lot(s.pending||0)
+ const profit=s.qty?((s.ask??s.q)-s.entry)*(s.dir==='空'?-1:1)*s.qty*1000:0
+ const pnl=(profit>0?'+':'')+profit.toFixed(2)
+ const data=s.flat?[['剩余持仓','0 手'],['累计平仓','0.10 手'],['盈亏 · USD','+40.00']]:
+ s.qty?[[s.unknown||s.stale?'上次持仓':'管理持仓',amount+' 手'],[s.gap?'保护覆盖':'有效止损',s.gap?'2 / 3 笔':s.split?'逐层查看':fmt(s.sl)],[(s.stale||s.unknown?'上次':'盈亏')+' · '+(s.sym==='USDCAD'?'CAD':'USD'),pnl,profit>0?'green':'red']]:
+ [[s.waiting?'挂单回执':s.before?'券商挂单':s.unknown?'上次挂单':'管理挂单',s.waiting?'待确认':amount+' 手'],[s.before?'计划止损':'初始止损',fmt(s.sl)],['管理持仓','0 手']]
+ const note=s.flat?'已核对全部成交':s.qty?s.n+' 笔持仓'+(s.extra?' · 加仓挂单 0.03 手':s.pending?' · '+s.pn+' 票余挂 '+lot(s.pending)+' 手':s.gap?' · 0.04 手未保护':s.stale||s.unknown?' · 上次记录':' · 全部有止损'):s.waiting?'未确认 · 不重复提交':s.before?'无在场订单':s.pn+' 票'+(s.unknown?' · 状态待核对':' · 券商已确认')
+ return '<div class="metrics">'+data.map(([k,v,c])=>'<span><small>'+k+'</small><b class="'+(c||'')+'">'+v+'</b></span>').join('')+'</div><div class="row bottom"><small>'+note+'</small><span class="arrow">›</span></div>'
+}
+function chartLabel(){return s.sym+' · '+s.frame+' · '+(s.flat?'成交回看':s.stale?'上次 '+s.side:s.side)+(s.trend?'　<span class="gold">╲ 趋势线</span>':'')}
+function render(i){
+ index=(i+scenes.length)%scenes.length;s=scenes[index]
+ location.hash=s.id
+ $('select').value=s.id
+ document.querySelectorAll('aside button').forEach((el,j)=>el.setAttribute('aria-current',j===index))
+ $('.context').innerHTML='<div><strong>'+s.sym+'</strong><span>'+s.frame+' · 做'+s.dir+'</span></div><small>模拟 · '+s.tag+'</small>'
+ const progress=s.r?'<div class="track" style="--pct:'+s.r/s.goal*100+'%"><b></b>'+(s.goal===2?'<i></i>':'')+'</div><div class="row scale"><span>入场 0R</span>'+(s.goal===2?'<span>1R 已保本</span>':'')+'<span>'+s.goal+'R 触发</span></div>':''
+ $('.card').innerHTML='<button class="action" style="--tone:var(--'+s.tone+')"><div class="row"><span class="kicker">'+s.state+'</span><small>'+(s.r?'当前 <b class="blue">'+s.r.toFixed(2)+'R</b>':s.flat?'复盘':s.unknown?'待确认':s.qty?'持仓 '+lot(s.qty)+' 手':s.waiting?'已提交':s.before?'尚无持仓':s.pn+' 票挂单')+'</small></div><div class="row"><h1>'+s.title+'</h1><span class="arrow">›</span></div>'+s.lines.map(lineRow).join('')+progress+'</button><button class="chart" aria-label="放大计划图表"><div class="row"><small>'+chartLabel()+'</small><small>放大 ⤢</small></div><div id="plot"></div></button><button class="summary">'+metrics()+'</button>'
+ $('#plot').innerHTML=graph()
+ $('.caption').innerHTML='<b>'+num(index+1)+' / '+scenes.length+'　'+s.name+'</b>'+s.why
+ $('.action').onclick=()=>show('计划执行依据',s.lines.map(lineRow).join('')+'<p>'+s.why+'</p>'+(s.r?'<p>入场 1.10000 · 初始止损 1.10200<br>1R = 20 个标准点</p>':''))
+ $('.summary').onclick=ledger
+ $('.chart').onclick=()=>show(chartLabel(),'',true)
+}
+function show(title,content,zoom=false){
+ dialog.classList.toggle('zoom',zoom)
+ $('dialog h2').innerHTML=title
+ $('dialog section').innerHTML=content
+ dialog.showModal()
+ if(zoom)$('dialog section').innerHTML=graph(true)+'<small>虚构行情 · '+(s.q?'最近一根报价 '+fmt(s.q):'暂无报价')+' · 仅供界面评审</small><p>'+s.why+'</p>'
+}
+function ledger(){
+ let content=s.unknown||s.stale?'<p>以下为上次核实记录</p>':''
+ if(s.qty){
+ content+='<p>管理持仓 · '+s.n+' 笔 · '+lot(s.qty)+' 手</p>'
+ const rows=s.n===3?[3,3,4]:s.n===2?[1,2]:[4]
+ rows.forEach((v,i)=>{content+=lineRow(lot(v)+' 手 · '+fmt(s.split&&i===2?1.0995:s.entry)+'|'+(s.gap&&i===2?'未设置止损':'止损 '+fmt(s.split?(i===2?1.102:1.1025):s.sl)))})
+ }
+ if(s.pending)content+='<p>券商挂单 · '+s.pn+' 票 · '+lot(s.pending)+' 手</p>'+(s.extra?[1,1,1]:s.pn===1?[2]:[1,2,2]).map(v=>lineRow(lot(v)+' 手 · '+fmt(s.order)+'|止损 '+fmt(s.sl))).join('')
+ if(!s.qty&&!s.pending)content+='<p>'+s.why+'</p>'
+ show('计划总量',content+'<small>虚构样例 · 盈亏未计费用</small>')
+}
+let last=''
+scenes.forEach((a,i)=>{
+ if(a.group!==last){last=a.group;$('aside').insertAdjacentHTML('beforeend','<small>'+last+'</small>')}
+ const btn=document.createElement('button')
+ btn.innerHTML='<i>'+num(i+1)+'</i>'+a.name;btn.onclick=()=>render(i);$('aside').append(btn)
+ $('select').add(new Option(num(i+1)+' · '+a.name,a.id))
+})
+$('.close').onclick=()=>dialog.close()
+dialog.onclick=e=>{if(e.target===dialog)dialog.close()}
+$('#theme').onclick=()=>{$('#theme').textContent=document.body.classList.toggle('light')?'深色':'浅色'}
+$('#size').onclick=()=>{$('#size').textContent=document.documentElement.classList.toggle('large')?'标准':'大字';redraw()}
+$('#prev').onclick=()=>render(index-1);$('#next').onclick=()=>render(index+1)
+$('select').onchange=e=>render(e.target.selectedIndex)
+function redraw(){$('#plot').innerHTML=graph();if(dialog.open&&dialog.classList.contains('zoom'))$('dialog .graph')?.replaceWith(...parseGraph())}
+function parseGraph(){let tmp=document.createElement('div');tmp.innerHTML=graph(true);return tmp.childNodes}
+window.onresize=redraw
+window.onhashchange=()=>{if(location.hash!=='#'+s.id){dialog.close();init()}}
+function init(){render(Math.max(0,scenes.findIndex(a=>a.id===location.hash.slice(1))))}
+init()
+</script></html>
