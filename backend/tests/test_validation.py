@@ -299,8 +299,13 @@ def test_joint_competition_and_gap_are_separate():
     report = execute({"action": "joint_fixture"})
     assert exit_code(report) == 1, report.get("error")
     cases = {c["code"]: c for c in report["cases"]}
-    assert cases["L04"]["outcome"] == "unknown"
-    assert "仅 4 份" in cases["L04"]["reason"]
+    assert cases["L04"]["outcome"] == "passed", cases["L04"]["reason"]
+    assert "1 份因风险额度受限未派发" in cases["L04"]["reason"]
+    initial = cases["L04"]["evidence"][0]
+    blocked = initial["risk_blocks"]
+    assert initial["solo_counts"] == {key: 3 for key in blocked}
+    assert list(blocked.values()) == ["GROUP_RISK_LIMIT"]
+    assert set(blocked) == set(initial["plans"]) - {o["plan_id"] for o in initial["orders"]}
     assert cases["L05"]["outcome"] == "passed"
     assert cases["L07"]["outcome"] == "failed"
     rolled = cases["L04"]["evidence"][1]
@@ -310,3 +315,15 @@ def test_joint_competition_and_gap_are_separate():
     assert Decimal(cases["L07"]["evidence"][-1]["risk"]) == Decimal("25.20")
     assert cases["L05"]["evidence"][1]["unresolved"] == 1
     assert cases["L05"]["evidence"][-1]["unresolved"] == 0
+
+
+def test_joint_partial_batch_cannot_prove_competition():
+    from alerts.simulation.joint import fixture, full_entry
+
+    member = fixture()["members"][0]
+    orders = [
+        dict(ticket=str(i), status="pending", lots="0.01", symbol="EURUSD") for i in range(3)
+    ]
+    assert full_entry(member, orders)
+    assert not full_entry(member, orders[:-1])
+    assert not full_entry(member, [])
