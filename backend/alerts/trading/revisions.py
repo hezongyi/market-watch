@@ -445,10 +445,14 @@ def apply(db, acct, plan, q):
     if (plan.version != q.version or (plan.approved_version or 0) != q.approved_version
             or revision.digest != q.digest or revision.spec.get("schema_version") != 2):
         fail("VERSION_CONFLICT", "计划版本已变更，请重新审阅")
-    if plan.approved_version == plan.version:
+    if revision.approved_at or plan.approved_version == plan.version:
         fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(revision.spec))
+    from .touch import admit
+    previous = (PlanSpec.model_validate(db.get(m.Revision, (plan.id, plan.approved_version)).spec)
+                if plan.approved_version else None)
+    admit(acct, PlanSpec.model_validate(revision.spec), previous=previous)
     if revision.spec.get("management_end")=="until_flat":
         from .workflow_actions import require_capability
         require_capability(db)
@@ -527,7 +531,7 @@ def apply(db, acct, plan, q):
 def bind_run(db, acct, plan, step, cmd, evidence):
     if step.module=="entry":
         ordinal = 1
-        if step.condition.capture or managed_pending(step):
+        if step.condition.capture or managed_pending(step) or evidence.get("touch_part"):
             from sqlalchemy import func
             ordinal += db.scalar(select(func.max(m.RuleRun.ordinal)).where(m.RuleRun.account_id == acct.id,
                 m.RuleRun.rule_id == step.rule_id, m.RuleRun.target_id == plan.id)) or 0
@@ -577,6 +581,10 @@ def verify_run(db, acct, cmd):
                         and ((entry.result or {}).get("order") or {}).get("ticket") == cmd.payload.get("ticket")):
                     return
         fail("MANAGEMENT_CONFLICT", "该指令没有对应的已批准规则")
+    if run.evidence.get("touch_part"):
+        from .touch_execution import verify
+        verify(db,acct,cmd,run)
+        return
     if run.evidence.get("scale"):
         from .scale_engine import verify
         verify(db,acct,cmd,run)
@@ -630,7 +638,7 @@ def level_details(anchor, step):
     return {"side": "Bid" if buy else "Ask", "comparison": "≥" if above else "≤", "level": format(target, "f")}
 
 
-def rule_details(plan, spec, commands, conditions, owned, snapshot, review, closed=frozenset()):
+def rule_details(plan, spec, commands, conditions, owned, snapshot, review, closed=frozenset(), *, expanded=None):
     from .domain import FRESH_MS
     from .exits import fractional_lots
     from .managed_exit import supported
@@ -642,7 +650,7 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review, clos
     positions = {p.id:p for p in owned}
     orders = {o["ticket"]:o for o in review["orders"]}
     rows = []
-    for step in PlanSpec.model_validate(spec).steps:
+    for step in (expanded or PlanSpec.model_validate(spec)).steps:
         if step.module not in {"exit", "protection","add"} or not supported(step):
             continue
         alias = step.trigger or step.intent.position_step

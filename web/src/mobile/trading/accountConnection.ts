@@ -72,7 +72,7 @@ export function advanceConnectionSample(
 }
 
 export type ConnectionDisplay = {
-  state: "connected" | "waiting" | "issue";
+  state: "connected" | "connecting" | "waiting" | "issue" | "disconnected";
   label: string;
 };
 
@@ -81,8 +81,9 @@ export function displayConnection(sample: ConnectionSample | undefined, online: 
   if (!sample?.lastCapture) return { state: "waiting", label: "MT4 状态待确认" };
   const age = at - sample.lastCapture;
   if (age >= DISCONNECTED_AFTER_MS || sample.state === "disconnected") {
-    return { state: "issue", label: "MT4 已断开" };
+    return { state: "disconnected", label: "MT4 已断开" };
   }
+  if (age <= EXECUTION_FRESH_MS && sample.state === "connecting") return { state: "connecting", label: "MT4 连接中" };
   if (sample.state === "issue") return { state: "issue", label: "MT4 连接异常" };
   if (age <= EXECUTION_FRESH_MS && (sample.state === "connected" ||
     (sample.state === "unstable" && sample.lastHealthy != null && at <= sample.lastHealthy + EXECUTION_FRESH_MS))) {

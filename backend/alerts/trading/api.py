@@ -411,8 +411,11 @@ def router(authenticated):
     def approve_entry(q: s.ApprovePlan, ctx=Depends(mobile_context)):
         from .entry_preparation import approve
 
+        def approve_reviewed(db, acct, request):
+            return approve(db, acct, request, ctx=ctx)
+        approve_reviewed.__name__ = approve.__name__
         return invoke(lambda db: tracked(ctx, db, service.account(
-            db, q.account_id, ctx, write=True, allow_unknown=True), q, compatible_entry(ctx, approve)))
+            db, q.account_id, ctx, write=True, allow_unknown=True), q, compatible_entry(ctx, approve_reviewed)))
 
     @routes.post("/portion-review")
     def portion_review(q: s.RetryReview, ctx=Depends(mobile_context)):

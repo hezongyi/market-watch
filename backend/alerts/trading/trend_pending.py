@@ -15,7 +15,21 @@ def projection(db, acct, step, at):
     return entry_signal.rolling_target(db, source, bars, at, contract(acct, step.intent))
 
 
+def check_projection(spec, step, line):
+    price = Decimal(line["price"])
+    direction = 1 if step.intent.order_type == "buy_stop" else -1
+    if (price - Decimal(step.intent.sl)) * direction <= 0:
+        fail("PROTECTION_DISTANCE", "固定止损须在当前挂价的亏损方向")
+    if Decimal(step.intent.tp or 0) and (Decimal(step.intent.tp) - price) * direction <= 0:
+        fail("PROTECTION_DISTANCE", "固定止盈须在当前挂价的盈利方向")
+    for guard in spec.steps[1:]:
+        if (Decimal(guard.condition.threshold) - price) * direction <= 0:
+            fail("PROTECTION_DISTANCE", "保本触发价须位于当前挂价的盈利方向")
+
+
 def check_open_window(acct, spec, at):
+    if getattr(spec, "touch", False):
+        return
     until = spec.entry_deadline // 60000 * 60000
     return check_pending_window(
         acct.identity, {"action": "open", "pending_until": until}, at, code="TREND_WINDOW_SHORT"
@@ -31,8 +45,8 @@ def target(db, acct, plan, spec, step, at, live=None):
         or acct.id != plan.account_id
     ):
         fail("NOT_APPROVED", "请核对当前账户与计划版本")
-    until = spec.entry_deadline // 60000 * 60000
-    if at >= until:
+    until = None if spec.touch else spec.entry_deadline // 60000 * 60000
+    if until and at >= until:
         fail("ENTRY_DEADLINE", "已达到券商挂单截止时间")
     if policy.invalidation or policy.missed != "wait":
         from .entry_preparation import prepared
@@ -53,15 +67,20 @@ def target(db, acct, plan, spec, step, at, live=None):
     require_grant(db, acct, step, at, plan.id)
     from .pending_capabilities import require_admission, require_current
 
-    require_admission(acct, step, executing=True)
-    require_current(acct, step.intent.order_type, at)
-    require_pending(db, acct, step, at)
+    require_admission(acct, step, executing=True, gtc=spec.touch)
+    require_current(acct, step.intent.order_type, at, gtc=spec.touch)
+    require_pending(db, acct, step, at, gtc=spec.touch)
     comparison = entry_signal.verify_source(db, acct, step, at)
     line = projection(db, acct, step, at)
+    if spec.touch:
+        from .entry_preparation import prepared
+        grant = prepared(db, plan)
+        if grant and grant.value.get("watch_v1"):
+            check_projection(spec, step, line)
     start, end = capture_period(at, source.timeframe, source.calendar)
-    deadline = min(at + 30000, end, until)
+    deadline = min(at + 30000, end, until or end)
     payload = step.intent.model_dump(mode="json", exclude_unset=True)
-    payload.update(price=line["price"], pending_until=until)
+    payload.update(price=line["price"], **({"gtc": True} if spec.touch else {"pending_until": until}))
     from ..capabilities.context import CapabilityError
 
     passed = False
@@ -146,6 +165,9 @@ def estimate(db, acct, spec, step, at):
     )
     try:
         line = projection(db, acct, step, at)
+        from .watch_policy import enabled
+        if spec.touch and enabled(acct):
+            check_projection(spec, step, line)
         result.update(price=line["price"], trend=line)
         stop = intent.sl
         if step.initial_stop_v1:

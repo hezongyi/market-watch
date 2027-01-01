@@ -223,9 +223,21 @@ def publish_all(db, account_id=None):
     if not states:
         return ends
     stmt = select(Account).where(Account.identity["environment"].as_string().in_(["demo", "live"]))
-    for a in db.scalars(stmt if account_id is None else stmt.where(Account.id == account_id)):
+    accounts = list(db.scalars(stmt if account_id is None else stmt.where(Account.id == account_id)))
+    from .trading.market_binding import belongs
+    # Pin all FK parents in dataset order before the first LiveState flush
+    # or display admission lock, matching the other pricing writers.
+    ids = sorted(k for k, (_, identity) in states.items() if any(
+        belongs(a.id, a.identity, symbol, identity) for a in accounts for symbol in SYMBOLS.values()))
+    if ids:
+        list(db.scalars(select(MarketDataset.id).where(MarketDataset.id.in_(ids))
+             .order_by(MarketDataset.id).with_for_update(read=True, key_share=True)))
+        # A minute batch can hold preparation locks for multiple symbols.
+        # Lock every selected live row before taking any preparation lock.
+        list(db.scalars(select(LiveState).where(LiveState.dataset_id.in_(ids))
+             .order_by(LiveState.dataset_id).with_for_update().execution_options(populate_existing=True)))
+    for a in accounts:
         for symbol in SYMBOLS.values():
-            from .trading.market_binding import belongs
             for pair in states.values():
                 if not belongs(a.id, a.identity, symbol, pair[1]):
                     continue

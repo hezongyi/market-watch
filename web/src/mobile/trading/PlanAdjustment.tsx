@@ -1,3 +1,5 @@
+import { existingGuard, watchAdjustment } from "./watchAdjustment";
+import { RuleChoice } from "./RuleChoice";
 import { stopSummary } from "./StopFields";
 import { ReviewNotice } from "./ReviewNotice";
 import ExitQueueReview from "./ExitQueueReview";
@@ -17,6 +19,7 @@ import { trading, type AmendmentReview, type PendingAmendment, type Plan, type R
 import { price } from "./format";
 
 type Props = {
+  continuousAvailable: boolean;
   focusModule?: string | null;
   footer?: HTMLDivElement | null;
   summary(spec: Spec): React.ReactNode; plan: Plan; accountId: string; accountIdentity: React.ReactNode; disabled: boolean; done(result?: Plan): void;
@@ -62,13 +65,16 @@ function AmendmentChanges({before,after}:{before:Spec;after:Spec}){
     add(old,match);
   }
   for(const next of pending)add(undefined,next);
-  if(before.expires_at!==after.expires_at)rows.push(<p key="expiry">管理至 · {displayTime(before.expires_at)} → {displayTime(after.expires_at)}</p>);
+  const end = (spec: Spec) => spec.management_end === "until_flat" ? "全部平仓" : displayTime(spec.expires_at);
+  if(before.expires_at!==after.expires_at)rows.push(<p key="expiry">管理至 · {end(before)} → {end(after)}</p>);
   return rows.length?<section className="amend-changes"><strong>关键变化 · 当前 → 修改后</strong>{rows}</section>:null;
 }
 
 type DraftRule = Rule & {stepId?: string; original?: Step; originalAction?: string};
 
 const messages: Record<string, string> = {
+  WATCH_POLICY: "请逐票核对保本方向与止盈距离，保本须在入场价与止盈之间",
+  INCOMPLETE_SCOPE: "持仓范围已变化，请返回详情重新审阅",
   POSITION_CHANGED: "持仓或止损已变化，请先核对订单",
   MANAGEMENT_CONFLICT: "持仓已交给其他计划",
   ENTRY_LOCKED: "已成交入场不可修改",
@@ -79,7 +85,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({ focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ continuousAvailable, focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const renewal = plan.state==="expired" && plan.workflow?.phase==="renewal";
   const pending = plan.approved_version !== plan.version && (!plan.workflow || !!plan.workflow.candidate_version);
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
@@ -92,10 +98,21 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
   const [review, setReview] = useState<AmendmentReview | undefined>(attempt?.review);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [guard, setGuard] = useState("");
+  const watch = !!plan.watch_protection && !renewal;
+  const draftLevels=watch && pending ? plan.spec.steps.filter(s=>s.intent.sl_policy==="entry_break_even_v1").map(s=>s.condition?.threshold) : [];
+  const [guard, setGuard] = useState(draftLevels.length===Object.keys(plan.spec.positions??{}).length &&
+    new Set(draftLevels).size===1 ? draftLevels[0]??"" : "");
+  const [target,setTarget] = useState(watch && pending ? plan.spec.steps.find(s=>s.intent.action==="modify" && s.intent.tp)?.intent.tp??"" : "");
   const [exit, setExit] = useState("");
   const [share, setShare] = useState("50");
   const [hours, setHours] = useState("");
+  const [continuousChoice, setContinuousChoice] = useState<boolean>();
+  const canContinue = renewal && continuousAvailable && baseSpec.schema_version === 2 && !baseSpec.split_entry &&
+    !!(baseSpec.management_rules || baseSpec.steps.some(s => s.module === "protection" || s.module === "exit")) &&
+    baseSpec.steps.every(s => (s.module !== "entry" || !!baseSpec.entry_deadline) &&
+      (s.module !== "add" || !!baseSpec.add_deadline));
+  const untilFlat = canContinue && (continuousChoice ?? !pending);
+  const duration = untilFlat ? "" : hours;
   const keys = useRef({save: crypto.randomUUID(), apply: attempt?.key ?? crypto.randomUUID()});
   const request = useRef<Spec | undefined>(undefined);
   useEffect(() => {
@@ -112,7 +129,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
   }
   function editDraft(saved:Plan) {
     setVersion(saved.version);
-    if (pending && saved.version===plan.version) {
+    if (!watch && pending && saved.version===plan.version) {
       const approved=new Set(plan.approved_spec?.steps.map(s=>s.id));
       const rules:DraftRule[]=[];
       const entryId = saved.spec.steps.find(step=>step.intent.action==="open")?.id;
@@ -135,14 +152,19 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
       setEditableIds(rules.flatMap(rule=>rule.original?[rule.original.id]:[]));
       setBaseSpec(saved.spec);
     }
+    if (renewal) setContinuousChoice(saved.spec.management_end === "until_flat");
     resetRequest(); setDraft(undefined); setReview(undefined); setError("");
   }
   const entry = baseSpec.steps.find(s => s.intent.action === "open");
   const holding = plan.broker_review?.orders.find(o => o.status === "position");
-  const invalid = [guard,exit,hours].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
+  const invalid = [guard,exit,duration,target].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
     (exit && (!/^\d+$/.test(share) || Number(share) < 1 || Number(share) > 100)) ||
-    (!hours && (baseSpec.expires_at??Infinity) <= Date.now()) || Number(hours) > 8760;
+    (!untilFlat && !hours && (renewal || (baseSpec.expires_at??Infinity) <= Date.now())) || Number(duration) > 8760;
+  const hasChanges = watch ? guard || target : untilFlat || guard || exit || hours || extra.length;
   function candidate(): Spec {
+    if(watch)return watchAdjustment(plan,guard,target);
+    const term = untilFlat ? {management_end:"until_flat" as const, expires_at:null}
+      : hours ? {management_end:"fixed" as const, expires_at:Date.now()+Math.round(Number(hours)*3600000)} : {};
     if (renewal && (Object.keys(baseSpec.positions??{}).length || Object.keys(baseSpec.external??{}).length)) {
       const positions:Record<string,string>={};
       for(const alias of [...Object.keys(baseSpec.positions??{}),...Object.keys(baseSpec.external??{})]){
@@ -152,7 +174,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
       }
       if(new Set(Object.values(positions)).size!==plan.workflow?.positions) throw new Error("请核对全部在管余仓");
       return {...baseSpec,positions,external:undefined,takeover:undefined,group_external:undefined,
-        management_end:"fixed",expires_at:Date.now()+Math.round(Number(hours)*3600000)};
+        ...term};
     }
     if (!entry) throw new Error("无法核对原始入场");
     const {symbol,rule_version,max_loss_usd,max_spread,max_deviation} = entry.intent;
@@ -188,7 +210,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
     const templateSource = template ? {...template.source,instances:[additions.slice(0,template.count).map(step=>step.id)]}
       : source?.instances?.every(group=>group.every(id=>stepIds.has(id))) ? source : undefined;
     return {...baseSpec,schema_version:2,steps,template_source:templateSource,
-      management_end:hours?"fixed":baseSpec.management_end,expires_at:hours ? Date.now()+Math.round(Number(hours)*3600000) : baseSpec.expires_at};
+      ...term};
   }
   async function run(action:"save"|"preview"|"apply") {
     if (disabled || busy) return;
@@ -219,51 +241,75 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
     }
     finally { setBusy(false); busyChanged?.(false); }
   }
+  const priorLevel=(ticket:string)=>{
+    const id=plan.managed_positions?.find(p=>p.ticket===ticket)?.position_id;
+    return id && existingGuard(plan,id);
+  };
+  const excluded = watch && plan.broker_review?.orders.filter(o=>o.status==="pending").map(o=>"#"+o.ticket).join("、");
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
   const [showProtection,setShowProtection] = useState(focusModule==="protection");
   const [showExit,setShowExit] = useState(focusModule==="exit");
   const actions = <footer className="trading-actions mobile-sheet-actions oms-actions">
       {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
-      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !(guard || exit || hours || extra.length)} onClick={() => void run("save")}>保存草稿</Button>}
-      <Button disabled={blocked || (!draft && (!!invalid || !(guard || exit || hours || extra.length)))} onClick={() => void run(review ? "apply":"preview")}>
+      {!draft && <Button variant="outline" disabled={blocked || !!invalid || !hasChanges} onClick={() => void run("save")}>保存草稿</Button>}
+      <Button disabled={blocked || (!draft && (!!invalid || !hasChanges))} onClick={() => void run(review ? "apply":"preview")}>
         {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
     </footer>;
   return <div className="mobile-trading plan-amend">
     <TradingCard>
       {accountIdentity}
+      {excluded && <p>不含余挂 {excluded}。这些票仍可能成交，成交后沿用入场批准版 v{plan.approved_version} 的保护。</p>}
+      {plan.watch_scope && <p>上次持仓保护 v{plan.watch_scope.version} · 本次覆盖审阅时所有在管持仓。</p>}
       <small>{draft ? "审阅修改 · " : ""}v{plan.approved_version} {draft ? "→ v"+draft.version : renewal?"· 已到期，批准前动态管理暂停":"· 当前版本保持生效"}</small>
       {renewal && !draft && plan.broker_review?.orders.filter(o=>o.status==="position").map(o=>
         <p key={o.ticket}>{o.symbol} · #{o.ticket} · {price(o.lots)} 手 · SL {price(o.sl)} · TP {price(o.tp)}</p>)}
-      {!renewal && !draft && <strong>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</strong>}
+      {!renewal && !watch && !draft && <strong>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</strong>}
     </TradingCard>
     {draft ? <>
       {review && <ReviewNotice tone={immediate?"warning":"info"} title={immediate?"生效后即可执行":"当前没有即时动作"}>
         {review.steps.filter(s => s.state === "immediate").map(s =>
-          <p key={s.step_id}>{s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
+          <p key={s.step_id}>{s.alias && review.holdings?.[s.alias] && "#"+review.holdings[s.alias].ticket+" · "}{s.tp!=null ? "设置止盈 "+price(s.tp) : s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
         {review.holdings ? Object.entries(review.holdings).map(([alias,h])=>
           <p key={alias}>#{h.ticket} · 余仓 {price(h.lots)} 手 · SL {price(h.sl)} · TP {price(h.tp)}{h.fill_guard && <small> · 继承 v{h.fill_guard.version} 成交柱一次保护{h.fill_guard.state.protection_retry?"（重新授权）":""}</small>}</p>)
           : <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p>}</ReviewNotice>}
-      {review && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
+      {review && !watch && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
       <ExitQueueReview queue={review?.exit_queue}/>
       {review && <section><strong>执行影响</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
-          <dt>{s.state === "preserved" ? "保留原止损" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
+          <dt>{s.alias && review.holdings?.[s.alias] && "#"+review.holdings[s.alias].ticket+" · "}{s.state === "preserved" ? "保留原值" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
           <dd>{s.tp!=null ? `TP ${price(s.current_tp)} → ${price(s.tp)} · 保留 SL ${price(s.stop)}`
             : s.trigger_kind ? [triggerNames[s.trigger_kind],s.exit_condition?.candle?.timeframe,s.level].filter(Boolean).join(" ")
             : `${s.side ?? ""} ${s.comparison ?? ""} ${price(s.level)}`}
             <small>{s.module === "exit" ? `平仓 ${price(s.lots)} 手 · 预计余仓 ${price(s.remaining_lots)} 手`
-            : s.tp==null && "当前止损 "+price(s.stop || review.entry)}</small></dd>
+            : s.tp==null && (s.alias && review.holdings?.[s.alias] ?
+              "当前止损 "+price(review.holdings[s.alias].sl)+(s.state==="completed"||s.state==="preserved"?" · 保留现有保护":" → 保本 "+price(s.stop || review.holdings[s.alias].entry))
+              : "当前止损 "+price(s.stop || review.entry))}</small></dd>
         </div>)}
         {review.removed?.map(id => <div key={id}><dt>移除</dt><dd>{id}</dd></div>)}
         <div><dt>管理至</dt><dd>{draft.spec.management_end==="until_flat"?"全部平仓":displayTime(draft.spec.expires_at)}</dd></div>
       </dl></section>}
+      {review && watch && Object.entries(review.holdings??{}).map(([alias,h])=>
+        <p key={h.ticket}>#{h.ticket} · 保本触发价 {priorLevel(h.ticket) || "未设置"} → {draft.spec.steps.find(s=>s.intent.position_step===alias && s.intent.sl_policy==="entry_break_even_v1")?.condition?.threshold || "未设置"}</p>)}
       <details><summary>当前批准的规则</summary>{plan.approved_spec && summary(plan.approved_spec)}</details>
       <details open={!review}><summary>修改后完整规则</summary>{summary(draft.spec)}</details>
     </> : <>
-      {renewal ? <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
+      {watch ? <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
+        <EntryGroup>{plan.broker_review?.orders.map(o=><EntryRow key={o.ticket} icon={LogIn}
+          title={o.symbol+" · #"+o.ticket} hint={price(o.lots)+" 手 · "+(o.status==="position"?"持仓":"余挂")+" · SL "+price(o.sl)+" · TP "+price(o.tp)+(o.status==="position" && priorLevel(o.ticket)?" · 保本 "+priorLevel(o.ticket):"")}/>)}</EntryGroup>
+        <p>仅调整当前持仓，持续管理至全部平仓。已保本或更优的止损不会放宽。</p>
+        <label>保本触发价<Input inputMode="decimal" value={guard} disabled={blocked}
+          placeholder="留空保留各票原保本规则" onChange={e=>setGuard(e.target.value)}/></label>
+        <label>固定止盈价<Input inputMode="decimal" value={target} disabled={blocked}
+          placeholder="留空保留各票原止盈" onChange={e=>setTarget(e.target.value)}/></label>
+      </section> : renewal ? <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
         <p>续管保留原规则及执行进度。到期后至重新批准前，OMS 不执行动态管理。请核对券商止损与止盈。</p>
-        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder="填写新的管理期限" onChange={e=>setHours(e.target.value)}/></label>
+        {canContinue && <RuleChoice checked={untilFlat} disabled={blocked} onChange={value => {
+          setContinuousChoice(value); resetRequest();
+        }}>持续管理至全部平仓</RuleChoice>}
+        {!untilFlat && <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder="填写新的管理期限"
+          onChange={e=>{setContinuousChoice(false);setHours(e.target.value);}}/></label>}
+        <p>批准后，已满足条件的保本或平仓规则可能立即执行。请先审阅执行影响。</p>
         {summary(baseSpec)}
       </section> : <>
       <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
@@ -275,7 +321,7 @@ export default function PlanAdjustment({ focusModule, footer,plan, accountId, ac
           <label>盈利达到多少 R<Input inputMode="decimal" placeholder="例如 2" value={exit} onChange={e => setExit(e.target.value)}/></label>
           <label>平原仓比例 %<Input inputMode="numeric" value={share} onChange={e => setShare(e.target.value)}/></label>
         </PlanModule>
-        <label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>
+        {baseSpec.entry_policy?.mode==="touch_v1"?<p>长期有效（GTC） · 管理至全部平仓</p>:<label>从现在起管理几小时<Input inputMode="decimal" value={hours} placeholder={baseSpec.management_end==="until_flat"?"留空则持续管理至全部平仓":"保留至 "+displayTime(baseSpec.expires_at)} onChange={e => setHours(e.target.value)}/></label>}
       </section>
       {!template && <PlanTemplates accountId={accountId} disabled={blocked} apply={(source,rules)=>{
         setTemplate({source:{template_id:source.template_id,version:source.version},count:rules.length});

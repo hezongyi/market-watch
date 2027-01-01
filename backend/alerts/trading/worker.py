@@ -54,11 +54,63 @@ def step(*, sample_offline=False):
         evaluate(ident, sample_offline)
 
 
-def quote_loop(stop):
-    import logging
+def _sqlstate(error):
+    orig = getattr(error, "orig", None)
+    return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+
+
+def _publish_quotes(ident):
+    from sqlalchemy.exc import OperationalError
 
     from ..mt4_continuation import publish_all
 
+    # Retry only an explicitly aborted quote transaction, never trading commands.
+    for attempt in range(2):
+        try:
+            with transaction() as db:
+                runtime_health.assert_current(db)
+                return publish_all(db, ident)
+        except OperationalError as error:
+            code = _sqlstate(error)
+            if attempt or code not in {"40P01", "40001"}:
+                raise
+            logging.getLogger(__name__).warning("mt4_continuation_retry sqlstate=%s", code)
+
+
+def _inspect_capacity():
+    from ..terminal_capacity import candidates, inspect_stream
+
+    with transaction() as db:
+        runtime_health.assert_current(db)
+        streams = candidates(db)
+    failures = 0
+    for stream in streams:
+        try:
+            with transaction() as db:
+                runtime_health.assert_current(db)
+                if db.get_bind().dialect.name == "postgresql":
+                    from sqlalchemy import text
+                    db.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                    db.execute(text("SET LOCAL statement_timeout = '1s'"))
+                inspect_stream(db, stream, now_ms())
+        except runtime_health.RuntimeOwnershipLost:
+            raise
+        except Exception as error:
+            failures += 1
+            logging.getLogger(__name__).warning("mt4_capacity_stream_failed type=%s", type(error).__name__)
+    if failures:
+        raise RuntimeError("MT4 capacity inspection incomplete")
+
+
+def quote_loop(stop):
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="mt4-capacity") as pool:
+        _quote_loop(stop, pool)
+
+
+def _quote_loop(stop, pool):
+    next_inspection = last_inspected = 0
+    inspection = None
+    inspection_error = None
     while not stop.is_set():
         with transaction() as db:
             runtime_health.assert_current(db)
@@ -72,9 +124,7 @@ def quote_loop(stop):
         errors, ends = {}, {}
         for ident in ids or [None]:
             try:
-                with transaction() as db:
-                    runtime_health.assert_current(db)
-                    result = publish_all(db, ident)
+                result = _publish_quotes(ident)
                 if ident is not None:
                     ends[ident] = result
             except runtime_health.RuntimeOwnershipLost:
@@ -82,12 +132,28 @@ def quote_loop(stop):
             except Exception as error:
                 errors[ident or "discovery"] = type(error).__name__
                 logging.getLogger(__name__).warning(
-                    "mt4_continuation_failed type=%s", type(error).__name__
+                    "mt4_continuation_failed type=%s sqlstate=%s", type(error).__name__, _sqlstate(error)
                 )
+        if inspection and inspection.done():
+            try:
+                inspection.result()
+                last_inspected = now_ms()
+                inspection_error = None
+            except runtime_health.RuntimeOwnershipLost:
+                raise
+            except Exception as error:
+                inspection_error = type(error).__name__
+                logging.getLogger(__name__).warning("mt4_capacity_inspection_failed type=%s", inspection_error)
+            inspection = None
+        if not inspection and monotonic() >= next_inspection:
+            next_inspection = monotonic() + 60
+            inspection = pool.submit(copy_context().run, _inspect_capacity)
+        # Housekeeping failure must not declare a fresh quote stream offline.
         runtime_health.progress(
             state="failed" if errors else "idle",
             error=next(iter(errors.values()), None),
-            watermark={"confirmed_end": ends, "errors": errors},
+            watermark={"confirmed_end": ends, "errors": errors,
+                       "capacity_checked_at": last_inspected, "capacity_error": inspection_error},
         )
         stop.wait(1)
 

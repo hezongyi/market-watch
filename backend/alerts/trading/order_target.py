@@ -74,6 +74,8 @@ def logical_entry(db, revision, cmd):
     if not steps:
         return False
     first = steps[0]
+    if revision.spec.get("entry_policy") and cmd.payload.get("gtc"):
+        return True
     if not tracked_entry(first):
         return first["id"] == cmd.step_id
     current = entry_command(db, cmd.plan_id, cmd.version, first["id"])
@@ -84,6 +86,16 @@ def logical_entry(db, revision, cmd):
 def entry_cost(db,acct,revision,cmd):
     if not revision:
         return None
+    from .ticket_terms import minimum
+    floor = minimum(acct,cmd.payload["symbol"])
+    steps = revision.spec.get("steps", [])
+    if floor or (getattr(cmd,"request_id",None) or "").startswith(("direct:", "direct-part:")) or any(
+        ((s.get("condition") or {}).get("scale") or {}).get("parts") for s in steps
+    ) or revision.spec.get("entry_policy"):
+        from .opening_policy import commission_rate
+        policy = revision.spec.get("opening_policy_v3") or revision.spec.get("opening_policy_v2") or {}
+        rate = max(commission_rate(acct,cmd.payload["symbol"]),Decimal(policy.get("fee_per_lot") or 0))
+        return {"minimum_fee":str(floor),"fee_per_lot":str(rate)}
     if not logical_entry(db,revision,cmd):
         from .opening_policy import commission_rate
         if any(((s.get("condition") or {}).get("scale") or {}).get("initial_stop_v1") for s in revision.spec.get("steps",[])):
@@ -93,7 +105,7 @@ def entry_cost(db,acct,revision,cmd):
     if policy:
         return policy
     first=revision.spec["steps"][0]
-    if tracked_entry(first):
+    if tracked_entry(first) or cmd.payload.get("gtc"):
         from .opening_policy import commission_rate
         return {"fee_per_lot":str(commission_rate(acct,cmd.payload["symbol"]))}
     return None
@@ -142,7 +154,8 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
 
     intent = step.intent
     rule = contract(acct, intent)
-    total, replaced = exposure(acct, {replacing["ticket"]} if replacing else set(), at)
+    tickets = replacing if isinstance(replacing, set) else {replacing["ticket"]} if replacing else set()
+    total, replaced = exposure(acct, tickets, at)
     total -= replaced
     available = min(Decimal(intent.max_loss_usd), Decimal(spec.max_account_risk_usd) - total)
     if spec.group_budget_usd:
@@ -157,7 +170,7 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
     if rolling:
         from .candle_stop import check_distance
         check_distance(dynamic, {**intent.model_dump(exclude_none=True), **payload}, rule)
-        if replacing and intent.sizing == "risk_budget_usd_v1" and (
+        if isinstance(replacing, dict) and intent.sizing == "risk_budget_usd_v1" and (
             Decimal(payload["price"]) == Decimal(replacing["open_price"])
             and Decimal(payload["sl"]) == Decimal(replacing["sl"])
         ):
@@ -174,7 +187,7 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
                 worst+=sign*Decimal(terms["max_deviation"])
             if fill_violation(spec.opening_policy,terms,worst):
                 fail("PROTECTION_DISTANCE","动态止损不满足开市最低收益风险比")
-    if (rolling or spec.opening_policy or dynamic or getattr(step,"capture_fixed_sl",None)) and step.module=="entry":
+    if (getattr(spec,"touch",False) or rolling or spec.opening_policy or dynamic or getattr(step,"capture_fixed_sl",None)) and step.module=="entry":
         from .opening_policy import commission_rate, fee_usd
         fee=fee_usd(acct,spec.opening_policy or {"fee_per_lot":commission_rate(acct,intent.symbol)},1,at)
         unit+=fee
@@ -187,6 +200,12 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
         elif cap*margin>free:
             fail("MARGIN_LIMIT","固定手数超过可用保证金")
     lots = size(rule, available, unit, cap, intent.sizing == "risk_budget_usd_v1")
+    charges = {}
+    if getattr(spec,"touch",False):
+        from .ticket_terms import minimum, size_with_fees
+        if minimum(acct,intent.symbol):
+            lots, charges = size_with_fees(acct,rule,spec.entry_policy.parts,lots,unit-fee,fee,available,at,
+                                            dynamic=intent.sizing=="risk_budget_usd_v1")
     if rolling:
         limits = {"account": Decimal(spec.max_account_risk_usd) - total,
                   "entry": Decimal(intent.max_loss_usd)}
@@ -202,4 +221,4 @@ def budget_entry(acct, spec, step, payload, at, *, replacing=None):
                        limiting_factor=min(limits, key=limits.get) if intent.sizing == "risk_budget_usd_v1" else "fixed")
     check_exit_sizes(spec, step.id, lots, rule)
     return {**details, **({"fee_usd":format(fee*lots,"f")} if fee else {}), "lots": format(lots, "f"), "worst_risk": format(unit * lots, "f"),
-            "available": format(available, "f"), "account_risk": format(total, "f")}
+            "available": format(available, "f"), "account_risk": format(total, "f"), **charges}

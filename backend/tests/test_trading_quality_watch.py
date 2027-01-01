@@ -487,3 +487,14 @@ def test_observation_cache_is_scoped(monkeypatch, count):
         eq.watch_rows(
             db, source, "EURUSD", 601, 500, "a", ("private", 0, 1, ({}, {}), 0, 500), tail=False
         )
+
+
+def test_compute_wildcard_is_account_scoped():
+    from alerts.trading.market_compute import covers
+
+    pairs = {"demo-a:*", "demo-b:EURUSD"}
+    for symbol in ("EURUSD", "USDCAD", "XAUUSD", "NEW"):
+        assert covers(pairs, "demo-a", symbol)
+        assert not covers(pairs, "other", symbol)
+    assert covers(pairs, "demo-b", "EURUSD")
+    assert not covers(pairs, "demo-b", "USDCAD")

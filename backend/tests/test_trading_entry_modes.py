@@ -259,9 +259,17 @@ def test_split_group_close_disarms_unfilled_sibling(database, account_id, tmp_pa
     terminal.close()
 
 
-def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_path):
+@pytest.mark.parametrize("fixed", [False, True])
+def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_path, monkeypatch, fixed):
+    from alerts.storage import Preference
+    from alerts.trading import supervision, workflow, workflow_issues
+
+    monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
     terminal = MockTerminal(tmp_path / "pending.db", snapshot().model_dump())
-    plan = activate_pending(database, account_id, terminal)
+    body = pending_spec()
+    if fixed:
+        body["steps"] = body["steps"][:1]
+    plan = activate_pending(database, account_id, terminal, body)
     frame, receipt = roundtrip(database, account_id, terminal)
     assert frame["payload"]["order_type"] == "sell_limit"
     assert frame["payload"]["price"] == "1.10200"
@@ -276,6 +284,33 @@ def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_pa
         assert "等待挂单成交" in view["watch"]["next"]
         assert view["broker_review"]["next_steps"] == []
         assert not db.scalar(select(m.Position))
+        db.flush()
+        at = now_ms()
+        key = "oms.watch_gaps." + acct.id
+        legacy = dict(id="legacy", version=1, reason="PENDING_ENTRY", since=at - 200000)
+        db.add(Preference(key=key, value={plan["id"]: legacy}))
+        db.flush()
+
+        def scan():
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan["id"], sample=at)[0]["workflow"]
+
+        for _ in range(2):
+            w = scan()
+            assert (w["group"], w["phase"], w["watch_gap"]) == ("watching", "pending", None)
+            assert not db.get(Preference, key).value
+        assert db.query(m.Event).filter_by(kind="workflow_recovered", plan_id=plan["id"]).count() == 1
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: "trading_management")
+        assert scan()["phase"] == "unstable"
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
+        assert scan()["phase"] == "recovering"
+        at += 6000
+        with monkeypatch.context() as clock:
+            clock.setattr(supervision, "now_ms", lambda: at)
+            management.tick(db, acct)
+            db.flush()
+            assert scan()["phase"] == "pending"
         # Broker converts the pending order to a position while retaining the marker.
         row = terminal.db.execute("SELECT body FROM facts WHERE key='snapshot'").fetchone()
         snap = json.loads(row[0])
@@ -293,7 +328,16 @@ def test_pending_entry_waits_then_fills_and_manages(database, account_id, tmp_pa
         quote(acct, "1.10000")
         management.tick(db, acct)
         view = service.plan_view(db, db.get(m.Plan, plan["id"]))
-        assert view["watch"]["status"] == "managing"
+        if fixed:
+            at = now_ms()
+            w = scan()
+            assert (w["group"], w["phase"], w["managing"]) == ("watching", "fixed_stop", False)
+            acct.snapshot["orders"][0]["sl"] = "1.10500"
+            assert scan()["group"] == "processing"
+            acct.snapshot["orders"][0]["sl"] = "0"
+            assert scan()["phase"] == "reconcile"
+        else:
+            assert view["watch"]["status"] == "managing"
         assert view["managed_positions"][0]["ticket"] == live["ticket"]
     terminal.close()
 
@@ -847,7 +891,11 @@ def test_pause_cancels_resting_entry_before_deadline(database, account_id, tmp_p
                         acct.snapshot = {**acct.snapshot, "reconcile_next_snapshot": False}
                         management.tick(db, acct)
                 db.flush()
-                assert workflow.read(db, acct)[0]["workflow"]["group"] == "ended"
+                result = workflow.read(db, acct)[0]["workflow"]
+                if workflow_enabled == "deadline":
+                    assert result["group"] == "processing"
+                else:
+                    assert (result["group"], result["outcome_code"]) == ("ended", "user_cancelled")
                 assert not bridge.dispatch(db, acct, 1)
     finally:
         terminal.close()
@@ -1072,5 +1120,5 @@ def test_pending_journal_rejection_outcome(database, account_id, reason, expecte
         db.flush()
         w = workflow.read(db, acct)[0]["workflow"]
         assert w["phase"] == expected
-        assert (w["group"] == "ended") == (reason == "MT4 error 147")
+        assert w["group"] == "processing"
         assert not bridge.dispatch(db, acct, 1)

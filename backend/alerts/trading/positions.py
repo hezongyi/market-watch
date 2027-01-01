@@ -27,7 +27,11 @@ def fill(db, cmd, order, *, snapshot=None):
         return
     gate = db.get(m.PlanControl,cmd.plan_id)
     if gate and gate.facts.get("cancel_entry")==cmd.version:
-        gate.facts={**gate.facts,"cancel_entry":None,"filled_during_cancel":cmd.id}
+        # A racing fill settles this ticket only. Other touch tickets still need cancellation.
+        approved = db.get(m.Revision, (cmd.plan_id, cmd.version))
+        touch = approved and (approved.spec.get("entry_policy") or {}).get("mode") == "touch_v1"
+        gate.facts = {**gate.facts, "cancel_entry": cmd.version if touch else None,
+                      "filled_during_cancel": cmd.id}
         gate.sequence+=1
     run = db.scalar(select(m.RuleRun).where(m.RuleRun.account_id == cmd.account_id,m.RuleRun.command_id == cmd.id))
     from .order_target import verified_fill_time
@@ -36,8 +40,11 @@ def fill(db, cmd, order, *, snapshot=None):
     dispatched = db.scalar(select(m.Event).where(m.Event.command_id == cmd.id, m.Event.kind == "command_dispatched"))
     # Verify a contemporaneous broker offset. Delayed historical fills use the
     # explicitly configured broker timezone when a relative exit needs it.
-    if dispatched and -15_000 <= snap.get("captured_at", 0) - dispatched.observed_at <= 86_400_000:
-        if filled_at := verified_fill_time(snap, order, since=dispatched.observed_at):
+    if dispatched and (cmd.payload.get("gtc") or -15_000 <= snap.get("captured_at", 0) - dispatched.observed_at <= 86_400_000):
+        since = dispatched.observed_at
+        if cmd.payload.get("gtc"):
+            since=max(since,snap.get("captured_at",0)-86_400_000)
+        if filled_at := verified_fill_time(snap, order, since=since):
             order = {**order, "filled_at_utc": filled_at}
     if run:
         revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
@@ -47,7 +54,9 @@ def fill(db, cmd, order, *, snapshot=None):
             order = {**order, "observation_floor":now_ms()}
     if run and run.position_id:
         group = db.get(m.TradingGroup,run.target_id)
-        group.adds += 1
+        from .scale_review import first_opportunity_fill
+        if first_opportunity_fill(db,cmd,run):
+            group.adds += 1
         db.add(m.ConditionState(plan_id=cmd.plan_id,version=cmd.version,step_id=cmd.step_id,
             evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
                           ticket=order["ticket"],handoff_id=cmd.id)))
@@ -55,7 +64,12 @@ def fill(db, cmd, order, *, snapshot=None):
         group = None
         if run:
             revision = db.get(m.Revision, (cmd.plan_id, cmd.version))
-            if revision.spec.get("split_entry"):
+            if run.evidence.get("touch_part"):
+                group = db.scalar(select(m.TradingGroup).join(m.Position, m.Position.group_id == m.TradingGroup.id)
+                    .join(m.Command, m.Command.id == m.Position.origin_key)
+                    .where(m.Command.account_id == cmd.account_id, m.Command.plan_id == cmd.plan_id,
+                           m.Command.version == cmd.version).limit(1))
+            elif revision.spec.get("split_entry"):
                 opening_ids = [step["id"] for step in revision.spec["steps"][:2]]
                 group = db.scalar(select(m.TradingGroup).join(m.Position, m.Position.group_id == m.TradingGroup.id)
                     .join(m.Command, m.Command.id == m.Position.origin_key)
@@ -84,6 +98,12 @@ def fill(db, cmd, order, *, snapshot=None):
         evidence=dict(consumed=True,confirmed=True,filled=True,anchor=order,command_id=cmd.id,
                       portion_basis=order["lots"],position_id=pos.id,ticket=pos.ticket)
         alias = run.evidence.get("capture_parent", cmd.step_id)
+        if part := run.evidence.get("touch_part"):
+            root = db.get(m.ConditionState, (cmd.plan_id,cmd.version,part["parent"]))
+            if root and root.evidence.get("touch"):
+                info = root.evidence["touch"]
+                root.evidence = {**root.evidence,"touch":{**info,"triggered":True}}
+                alias = part["parent"] if not root.evidence.get("position_id") else part["alias"]
         state=db.get(m.ConditionState,(cmd.plan_id,cmd.version,alias))
         if state:
             if state.evidence.get("stop_cancel"):

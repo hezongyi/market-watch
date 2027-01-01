@@ -57,13 +57,24 @@ def signature(db, acct, ctx, row, spec_digest, deadline):
     return hmac.digest(acct.token_hash.encode(), content.encode(), "sha256").hex()
 
 
+def reviewed_terms(acct, result):
+    from .watch_policy import enabled
+
+    if not enabled(acct):
+        return result["digest"]
+    first = result["steps"][0]
+    keys = ("price", "trend", "stop", "tp", "lots", "allocation", "worst_risk",
+            "fee_basis", "fee_usd", "ticket_fees", "account_risk", "available")
+    return digest([result["digest"], {k: first.get(k) for k in keys}])
+
+
 def preview(db, acct, row, ctx):
     result = entry_preparation.review(db, acct, row)
     if ctx.workflow and not result["issues"] and acct.identity["environment"] == "demo":
         expiry = now_ms() + 300_000
         result["activation"] = {
             "expires": expiry,
-            "token": signature(db, acct, ctx, row, result["digest"], expiry),
+            "token": signature(db, acct, ctx, row, reviewed_terms(acct, result), expiry),
             "enabled": result["can_start"],
         }
     return result
@@ -76,9 +87,10 @@ def start(db, acct, q, ctx):
         fail("ACCOUNT_DISABLED", "交易已关闭，可选择仅批准")
     row = service.plan(db, acct, q.plan_id, lock=True)
     require_capability(db)
-    if q.expires <= now_ms() or not hmac.compare_digest(
+    from .watch_policy import enabled
+    if q.expires <= now_ms() or (not enabled(acct) and not hmac.compare_digest(
         q.token, signature(db, acct, ctx, row, q.digest, q.expires)
-    ):
+    )):
         fail("REVIEW_CHANGED", "审阅已失效，请重新审阅")
     service.ensure_mutable(db, acct)
     row = service.plan(db, acct, q.plan_id, lock=True)
@@ -98,7 +110,7 @@ def start(db, acct, q, ctx):
     ) or db.scalar(select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)):
         fail("RECONCILIATION_REQUIRED", "请核对已有交易记录")
     require_runtime(db, revision.spec, acct.id)
-    entry_preparation.approve(db, acct, q)
+    entry_preparation.approve(db, acct, q, ctx=ctx)
     record(db, row, started_version=q.version)
     return entry_preparation.start(db, acct, row, spec, entry_preparation.prepared(db, row))
 
@@ -151,6 +163,23 @@ def change(db, acct, q):
 
     row = service.plan(db, acct, q.plan_id, lock=True)
     state = control(db, row)
+    if q.control == "review_gap":
+        from ..storage import Preference
+        from .workflow import read
+
+        db.get(Preference, "oms.watch_gaps." + acct.id, with_for_update=True, populate_existing=True)
+        view = read(db, acct, row.id)[0]["workflow"]
+        gap = view["watch_gap"]
+        if (not view["controls_enabled"] or view["phase"] != "gap_review" or not gap
+                or not gap.get("recovered_at") or gap["id"] != q.gap_id or q.rule_id
+                or row.version != q.version or row.approved_version != q.approved_version
+                or state.sequence != q.control_seq):
+            fail("VERSION_CONFLICT", "值守记录已变化，请刷新后重新核对")
+        record(db, row, reviewed_gap=q.gap_id)
+        service.event(db, acct, "plan_control", dict(control=q.control, gap=gap,
+                      version=row.approved_version, control_seq=state.sequence), plan_id=row.id)
+        db.flush()
+        return service.plan_view(db, row)
     if (
         acct.identity["environment"] != "demo"
         or q.version != row.version
@@ -173,22 +202,33 @@ def change(db, acct, q):
     updates = {}
     if action == "withdraw":
         service.ensure_mutable(db, acct)
-        if row.approved_version == row.version or withdrawn(db, row):
+        if row.approved_version == row.version or withdrawn(db, row) or state.facts.get("scope_version") == row.version:
             fail("VERSION_CONFLICT", "没有待批准的修订")
         updates["withdrawn"] = row.version
     elif action in {"pause_risk", "cancel_entry"}:
         if row.state not in {"active", "paused_entries", "approved"}:
             fail("PLAN_STOPPED", "当前无法暂停")
         if action == "cancel_entry":
-            if not entry_preparation.prepared(db, row) or db.scalar(
+            if not entry_preparation.prepared(db, row) or not spec.touch and db.scalar(
                 select(m.Assignment.position_id).where(m.Assignment.plan_id == row.id).limit(1)
             ):
                 fail("PLAN_HAS_EXPOSURE", "已成交，请改为管理持仓")
             updates["cancel_entry"] = row.approved_version
-        row.state = "paused_entries"
-        scale_engine.control(db, acct, row, spec, "pause_entries", now)
+            if spec.touch:
+                updates["cancel_attempt"] = state.sequence + 1
+        only_entry = action == "cancel_entry" and spec.touch
+        entry_commands = set()
+        if only_entry:
+            from .touch import state as entry_state
+            batch = entry_state(db,row,spec.steps[0].id) or {}
+            entry_commands = {p.get(key) for p in batch.get("parts", []) for key in ("cmd","modify")}
+        else:
+            row.state = "paused_entries"
+            scale_engine.control(db, acct, row, spec, "pause_entries", now)
         commands = list(db.scalars(select(m.Command).where(m.Command.plan_id == row.id)))
         for cmd in commands:
+            if only_entry and cmd.id not in entry_commands:
+                continue
             if cmd.state == "accepted" and cmd.generation is None and adds_risk(cmd.payload):
                 cmd.state, cmd.updated_at, cmd.result = (
                     "rejected",
@@ -204,7 +244,7 @@ def change(db, acct, q):
                 or (c.version == row.approved_version and c.generation is not None)
                 for c in commands
             )
-            or confirmed_cancellation(db, acct, row, spec, commands)
+            or (not spec.touch and confirmed_cancellation(db, acct, row, spec, commands))
         ):
             row.state = "expired"
             service.event(
@@ -290,6 +330,14 @@ def replacement(db, acct, row, spec):
         return False
     service.ensure_mutable(db, acct)
     old = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.approved_version)).spec)
+    watch = entry_preparation.prepared(db, row).value.get("watch_v1")
+    if watch:
+        if not old.touch or not spec.touch:
+            return False
+        before, after = old.steps[0].intent, spec.steps[0].intent
+        if ((before.symbol, before.order_type, before.lots, old.entry_policy.parts)
+                != (after.symbol, after.order_type, after.lots, spec.entry_policy.parts)):
+            return False
     gate = db.get(m.PlanControl, row.id)
     if (
         any(entry_preparation.mode(s) not in {"signal", "capture", "pending"} for s in (spec, old))
@@ -328,6 +376,9 @@ def replacement(db, acct, row, spec):
         )
     if row.state != "paused_entries" or (entry_preparation.mode(old) != "pending" and not rolling_entry(old.steps[0])):
         return False
+    if watch:
+        from .watch_policy import cancelled_batch
+        return cancelled_batch(db, acct, row, old, commands)
     if len(commands) == 1:
         c = commands[0]
         return (
@@ -399,7 +450,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 11
+WORKFLOW_FORMAT = 14
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 

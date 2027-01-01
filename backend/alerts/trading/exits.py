@@ -28,14 +28,27 @@ def fractional_lots(original, remaining, intent, rule):
 
 def check_exit_sizes(spec, entry, lots, rule):
     remaining = lots
+    balances = {}
+    if getattr(spec, "touch", False) and entry == spec.steps[0].id:
+        from .portions import distribute, touch_schedule
+        from .touch import allocate
+        balances = {str(i): Decimal(value) for i, value in enumerate(
+            allocate(lots, spec.entry_policy.parts, rule))}
     for step in spec.steps:
+        before = remaining
         intent = step.intent
         if intent.action != "close" or (entry not in step.targets and intent.position_step != entry):
             continue
         if step.portions:
             from .portions import quantities
-            quantities(lots, step.portions, rule)
+            if balances:
+                touch_schedule(balances, step.portions, rule)
+            else:
+                quantities(lots, step.portions, rule)
         elif intent.original_fraction and remaining:
             remaining -= fractional_lots(lots, remaining, intent, rule)
         elif amount := step.target_lots.get(entry) if step.targets else intent.lots:
             remaining -= fixed_lots(Decimal(amount), remaining, rule)
+        if balances and remaining < before:
+            for key, quantity in distribute(before - remaining, balances, rule).items():
+                balances[key] -= quantity

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { displayLocalTime, displayTime } from "../displayTime";
 import { stopText, useStopPrice } from "./CandleStopFields";
-import { distanceSize, distanceUnit } from "./directOpenSizing";
+import { fresh, distanceSize, distanceUnit } from "./directOpenSizing";
 import EntryChart from "./EntryChart";
 import { entryPreview, useEntryBars } from "./entryPreview";
 import { trendAt } from "./PlanCandleChart";
@@ -18,10 +18,11 @@ type Props = {
   live: boolean;
   pending: boolean;
   header: ReactNode;
+  ticketSummary?: ReactNode;
   summary(spec: Spec): ReactNode;
 };
 
-export default function EntryWatch({account, plan, step, live, pending, header, summary}: Props) {
+export default function EntryWatch({account, plan, step, live, pending, header, ticketSummary, summary}: Props) {
   const [expanded, setExpanded] = useState("");
   const spec = plan.approved_spec!;
   const order = step.intent;
@@ -80,9 +81,25 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const preview = entryPreview({...inputs,sl:step.initial_stop_v1 ? root?.sl ?? "" : inputs.sl},bars);
   const px = (value?:number|string)=>Number(value)>0 ? Number(value).toFixed(preview.digits) : "—";
   const quote = preview.quote;
-  const ask = side==="buy" && !market && !capture;
-  const currentPrice = Number(ask ? quote?.ask : quote?.bid);
-  const distance = Math.abs(currentPrice-entry)/distanceSize(symbol);
+  const ask = side==="buy" && !market && (!capture || spec.entry_policy?.mode==="touch_v1");
+  const currentPrice = live && fresh(quote,Date.now()) ? Number(ask ? quote?.ask : quote?.bid) : NaN;
+  const actual=plan.workflow?.watch_orders?.filter(o=>o.status==="pending")??[];
+  const price=actual.length===1&&plan.workflow?.watch_reliable?Number(actual[0].open_price):NaN;
+  const directionSign=(ask?1:-1)*(order.order_type?.endsWith("_limit")?-1:1);
+  const distance = (rolling?directionSign*(price-currentPrice):Math.abs(currentPrice-entry))/distanceSize(symbol);
+  const wf=plan.workflow;
+  const unknown=wf?.in_flight?.length||wf?.phase==="unknown"||Number(wf?.touch_progress?.unknown)>0;
+  const rejected=wf?.phase==="rejected"||Number(wf?.touch_progress?.rejected)>0;
+  const checked=live&&wf?.watch_reliable&&wf.watch_verified_at&&Date.now()-wf.watch_verified_at<15000;
+  const crossed=actual.some(o=>directionSign*(Number(o.open_price)-currentPrice)<=0);
+  const reason=wf?.interruption||evidence?.input_waiting||wf?.reason_code;
+  const explanation=unknown?"有指令待确认，请先查原指令和券商票据，勿重复提交。":
+    rejected?"券商拒绝了入场，请在执行记录核对原因和剩余份额。":
+    !checked?"快照或归属待核实，暂不能确认当时是否挂出。":
+    !actual.length?"当前未核实到活动挂单。请核对上次评估、挂单距离和撤换记录。":
+    !Number.isFinite(currentPrice)?"触发侧报价已过期，无法据此判断穿线。":
+    crossed?"当前报价已触及至少一票挂价，成交回执待核对。":
+    "当前触发侧报价尚未到实挂价。历史是否触价需核对当时逐笔报价。";
   const line = trend ? trendAt(bars,points,bars.length-1) : undefined;
   const nextLine = trend && last ? trendAt(bars,points,bars.length) : undefined;
   const supervision = plan.supervision;
@@ -101,7 +118,13 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const title = frozen ? "执行窗口截止" : waiting ? "下次重试" : "下次评估";
   return <div className="oms-overview entry-watch" aria-label="入场值守">
     <section className="hero watch-card" aria-label="计划状态">
-      {header}
+      {ticketSummary?<div className="watch-block">{header}</div>:header}
+      {spec.entry_policy?.mode==="touch_v1"&&<div className="watch-line">
+        <span>长期有效（GTC） · 成交后管理至全部平仓</span>
+        {plan.workflow?.touch_update?.evaluated_at&&<span>上次评估 {displayTime(plan.workflow.touch_update.evaluated_at,true)}</span>}
+        {plan.workflow?.touch_update?.overdue_since?<span>自 {displayTime(plan.workflow.touch_update.overdue_since,true)} 起等待更新，旧挂单仍可能成交</span>:
+          plan.workflow?.touch_update?.next_due_at&&<span>下一次换柱 {displayTime(plan.workflow.touch_update.next_due_at,true)}</span>}
+      </div>}
       {rolling&&plan.watch?.ticket&&<div className="watch-block">
         <strong>{plan.watch.cancelling?"正在撤单":plan.watch.reprice_id?"正在改价":"券商挂单"} · {plan.watch.ticket}</strong>
         {broker ? <div className="watch-line"><span>已挂 {px(broker.price)}</span>
@@ -115,7 +138,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         <div className="entry-watch-prices">
           <span><small>当前 {ask?"Ask":"Bid"}</small><strong>{px(currentPrice)}</strong></span>
           <span><small>{rolling?"目标试算":frozen?"触发门槛":trend?"参考门槛":"参考入场"}</small><strong>{px(entry)}</strong></span>
-          <span><small>距门槛</small><strong>{Number.isFinite(distance)&&entry>0?distance.toFixed(1)+" "+distanceUnit(symbol):"—"}</strong></span>
+          <span><small>{rolling?"距实挂":"距门槛"}</small><strong>{rolling&&distance<=0?"待核对":Number.isFinite(distance)&&entry>0?distance.toFixed(1)+" "+distanceUnit(symbol):"—"}</strong></span>
         </div>
         {source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}
           bars={chart.bars} previous={chart.previous} loadError={chart.failed} empty={chart.empty} retry={chart.retry}
@@ -126,6 +149,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         {trend && !frozen && <div className="watch-line"><span>收盘线价 {px(line)}</span>
           {nextLine && <span>下一根线价 {px(nextLine)}</span>}</div>}
       </div>
+      {ticketSummary&&<div className="watch-block">{ticketSummary}</div>}
       <div className="watch-block">
         <div className="entry-watch-prices">
           <span><small>预计手数</small><strong>{lots?Number(lots):"—"}</strong></span>
@@ -144,6 +168,16 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
       {!waiting && atr?.message && <p role="status">{atr.message}</p>}
       {waiting && <p role="status">{evidence.input_reason || reasons[waiting] || "等待行情核验"}</p>}
       {evidence?.skipped_close && <p>{displayTime(evidence.skipped_close,true)} 未执行 · {evidence.skipped_reason}</p>}
+      {account.watch_v1&&rolling&&order.order_type?.endsWith("_stop")&&<details className="watch-checks">
+        <summary>为什么没有成交</summary>
+        <p>{explanation}</p>
+        {reason&&reasons[reason]&&<p>{reasons[reason]}</p>}
+        <p>{frame} · {ask?"买入看 Ask":"卖出看 Bid"} · 图表穿线不代表券商已成交，不补追。</p>
+        {points.map((p,i)=><p key={i}>锚点 {i+1} · {displayTime(p.start,true)} · {px(p.price)}</p>)}
+        <p>最近投影 {px(wf?.touch_update?.target?.price)} · {wf?.touch_update?.evaluated_at?displayTime(wf.touch_update.evaluated_at,true):"评估时段待核实"}</p>
+        <p>{checked?"实挂":"上次快照"} · {actual.map(o=>"#"+o.ticket+" "+px(o.open_price)).join("、")||"无已确认票据"}</p>
+        <p>当前 Bid {px(live&&fresh(quote,Date.now())?quote?.bid:undefined)} · Ask {px(live&&fresh(quote,Date.now())?quote?.ask:undefined)}</p>
+      </details>}
       <details className="watch-checks">
         <summary><span>{live?"值守检查":"上次记录"}</span>
           <span>{timing ? title+" "+displayLocalTime(timing) : supervision?.last_checked_at ? "最近检查 "+displayLocalTime(supervision.last_checked_at) : ""}</span><ChevronRight size={16}/></summary>
@@ -166,6 +200,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
     <section className="group">
       {modules.map(([key,title,Icon])=>{
         const items=spec.steps.filter(item=>(item.defensive?"protection":item.module)===key);
+        if(account.watch_v1&&key==="add"&&!items.length)return null;
         const guard=key==="protection" && capture?.protect_fill;
         const open=expanded===key;
         return <div className="rule" key={key}>

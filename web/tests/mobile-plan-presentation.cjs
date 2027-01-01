@@ -50,7 +50,9 @@ assert.equal(show({state:'draft',approved_version:null,commands:[],
   spec:{...spec,expires_at:Date.now()+60_000,entry_deadline:Date.now()-1}}).label,'草稿已过期');
 const stopped={...plan,state:'stopped',spec:expired,approved_spec:expired,commands:[],
   broker_review:{...review,orders:[],quantity_difference:{},protection_conflicts:{},unresolved_commands:[],unmatched_tickets:[]}};
-assert.equal(api.planPresentation(stopped).detail,'无关联持仓或挂单 · 可归档');
+assert.equal(api.canArchiveExpiredPlan(stopped),true);
+assert.equal(api.planPresentation(stopped).group,'attention');
+assert.equal(api.planPresentation(stopped).label,'结局待核对');
 for(const facts of [{complete:false},{orders:[order]},{unresolved_commands:['unknown']},{unmatched_tickets:['123']}])
   assert.equal(api.canArchiveExpiredPlan({...stopped,broker_review:{...stopped.broker_review,...facts}}),false);
 console.log('Single-entry receipt, expiry, unresolved command, protection and ownership checks passed.');
@@ -104,7 +106,10 @@ assert.equal(present('review','processing',{}, {state:'draft',approved_version:n
 for(const [code,label] of Object.entries({closed:"已平仓",unfilled:"到期未成交",withdrawn:"已撤单",user_stopped:"主动停止",
  user_cancelled:"已取消",entry_refused:"券商拒绝",released:"已解除托管",transferred:"已转交",ended:"已结束"})){
  const record={outcome_code:code,quality:{message:"行情待核验"}};
- assert.equal(present("expired","ended",record).label,label);
+ const unresolved = ["unfilled","withdrawn","entry_refused"].includes(code);
+ const view = present("expired",unresolved ? "processing" : "ended",record,{state:"expired"});
+ assert.equal(view.label,label);
+ assert.equal(view.group,unresolved ? "attention" : "ended");
  assert.equal(status.historyLabel(record),label);
 }
 assert.equal(status.historyLabel({outcome:"已解除管理"}),"已解除托管");
@@ -143,3 +148,26 @@ assert.match(api.versionNote({...active,version:2,spec:{...spec,entry_deadline:1
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"manual"}),"已撤单 · 主动撤单");
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"deadline",voided:true}),"已撤单 · 到期撤单 · 已作废");
 console.log("Market recovery, scoped scale controls, mixed receipts, exit summaries and withdrawal reasons passed.");
+const fixedStop = show({state:'active',workflow:{phase:'fixed_stop',group:'watching',positions:1,remaining:'0.03',protected:1,managing:false}});
+assert.equal(fixedStop.group,'watch');
+assert.equal(fixedStop.label,'固定止损');
+assert.match(fixedStop.detail,/未设置动态管理/);
+const gtc={...spec,entry_policy:{mode:'touch_v1',parts:3},expires_at:null,management_end:'until_flat'};
+const offline={phase:'reconnecting',group:'watching',reconnecting:true,touch_progress:{verified_at:12345}};
+const reconnecting=show({state:'active',spec:gtc,approved_spec:gtc,workflow:offline});
+assert.equal(reconnecting.group,'watch');
+assert.equal(reconnecting.at,12345);
+assert.equal(reconnecting.detail,'连接中断，正在重连');
+assert.equal(show({workflow:offline,commands:[{...fill,state:'unknown'}]}).tone,'unknown');
+assert.equal(api.draftDeadline({...plan,state:'draft',approved_version:null,spec:gtc}),Infinity);
+for (const phase of ["unstable","recovering","reconnecting"]) {
+  const waiting=show({state:"active",spec:gtc,approved_spec:gtc,commands:[],
+    workflow:{...offline,phase,reason_code:"ANALYSIS_INPUT_PENDING"}});
+  assert.equal(waiting.label,"等待行情核验");
+  assert.match(waiting.detail,/尚未提交挂单/);
+}
+assert.equal(api.minuteWarning({}),undefined);
+assert.match(api.minuteWarning({minute_backlog:{used:30,limit:1440}}), /分钟行情积压.*30\/1440/);
+assert.match(api.minuteWarning({minute_backlog:{used:1440,limit:1440}}), /缓存已满/);
+assert.match(show({state:"active",spec:gtc,approved_spec:gtc,
+  workflow:{...offline,reason_code:"ANALYSIS_INPUT_PENDING",touch_progress:{pending:"0.05"}}}).detail,/已挂单/);

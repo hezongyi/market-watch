@@ -1,5 +1,5 @@
 import { decimalUnits, fixedUnits } from "../decimalMath";
-import type { Order } from "./trading";
+import type { WatchOrder as Order } from "./trading";
 
 export function pnlUnits(value?: string) {
   if (value == null) return;

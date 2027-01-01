@@ -418,20 +418,28 @@
 .trading-account-tags .trading-channel[data-enabled="true"] { color: var(--text); }
 .trading-account-tags .trading-channel svg { width: 1.02rem; height: 1.02rem; }
 .trading-connection-lamp {
-  position: relative; display: inline-block; width: 9px; height: 9px; flex: none;
+  position: relative; display: inline-block; width: 10px; height: 10px; flex: none;
   border: 1.5px solid currentColor; border-radius: 50%; color: var(--muted);
+  background: currentColor;
 }
-.trading-connection-lamp[data-state="connected"] { color: var(--up); background: currentColor; }
-.trading-connection-lamp[data-state="issue"] { color: var(--warning); background: currentColor; }
+.trading-connection-lamp[data-state="waiting"] { background: transparent; }
+.trading-connection-lamp[data-state="connected"] { color: var(--up); }
+.trading-connection-lamp[data-state="connecting"] { color: #bc9200; }
+.trading-connection-lamp[data-state="issue"] { color: #cf600c; }
+.trading-connection-lamp[data-state="disconnected"] { color: var(--down); }
+.mobile-app[data-theme="dark"] .trading-connection-lamp[data-state="connecting"] { color: #f4d34d; }
+.mobile-app[data-theme="dark"] .trading-connection-lamp[data-state="issue"] { color: #ff994d; }
 @media (prefers-reduced-motion: no-preference) {
-  .trading-connection-lamp::after {
-    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-    box-shadow: 0 0 4px 2px currentColor;
-    animation: trading-connection-breath 8s ease-in-out infinite;
+  .trading-connection-lamp:is([data-state="connected"], [data-state="connecting"])::after {
+    content: ""; position: absolute; top: 50%; left: 50%; pointer-events: none;
+    width: 20px; height: 20px; margin: -10px; border-radius: inherit;
+    background: radial-gradient(circle closest-side, currentColor 58%, transparent);
+    animation: trading-connection-breath 2.8s ease-in-out infinite;
   }
+  .trading-connection-lamp[data-state="connecting"]::after { animation-duration: 4s; }
   @keyframes trading-connection-breath {
-    0%, 100% { opacity: .08; }
-    50% { opacity: .28; }
+    0%, 100% { opacity: .15; transform: scale(.6); }
+    50% { opacity: .55; transform: scale(1); }
   }
 }
 .trading-approval-account { flex: 1 1 100%; }
@@ -699,6 +707,7 @@
 .mobile-trading .watch-timeline time { font-size:0.85em; opacity:.75; }
 .mobile-trading .trading-detail-actions:has(> :nth-child(3)) { grid-template-columns:repeat(3,minmax(0,1fr)); }
 
+.plan-amend .amend-modules input { scroll-margin-block: 5rem; }
 .plan-amend p { color: var(--muted); margin: 4px 0; font-size: .92em; }
 .amend-modules .plan-rule-glyph { display:grid; place-items:center; }
 .amend-modules .plan-editor-module-body label:last-child { margin-bottom:0; }

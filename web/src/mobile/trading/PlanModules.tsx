@@ -15,10 +15,14 @@ const modules = {
 export type PlanModuleName = keyof typeof modules;
 
 // The RuleRow from the v2.3 preview, with a Base UI trigger for the live form.
-function RuleRow({ name, summary, disabled, badge }: {
-  name: PlanModuleName; summary?: string; disabled?: boolean; badge?: string;
+function RuleRow({ name, summary, disabled, unavailable, badge }: {
+  name: PlanModuleName; summary?: string; disabled?: boolean; unavailable?:boolean; badge?: string;
 }) {
   const { title, icon: Icon } = modules[name];
+  if(unavailable)return <div className="plan-editor-trigger" aria-disabled="true">
+    <span className="plan-rule-glyph"><Icon size={19}/></span><span className="plan-rule-copy"><strong>加仓</strong></span>
+    <small>暂不开放</small>
+  </div>;
   return <CollapsibleTrigger className="plan-editor-trigger" disabled={disabled}>
     <span className="plan-rule-glyph"><Icon size={19} strokeWidth={1.8} aria-hidden="true" /></span>
     <span className="plan-rule-copy"><strong>{title}</strong>{!badge && <small>{summary || "未设置"}</small>}</span>
@@ -28,12 +32,12 @@ function RuleRow({ name, summary, disabled, badge }: {
   </CollapsibleTrigger>;
 }
 
-export function PlanModule({ name, summary, open, onToggle, disabled, badge, children }: {
+export function PlanModule({ name, summary, open, onToggle, disabled, unavailable, badge, children }: {
   name: PlanModuleName; summary?: string; open: boolean; onToggle(open: boolean): void;
-  disabled?: boolean; badge?: string; children: ReactNode;
+  disabled?: boolean; unavailable?:boolean; badge?: string; children: ReactNode;
 }) {
   return <Collapsible className="plan-editor-module" data-module={name} open={open} onOpenChange={onToggle}>
-    <RuleRow badge={open?badge:undefined} name={name} summary={summary} disabled={disabled} />
+    <RuleRow unavailable={unavailable} badge={open?badge:undefined} name={name} summary={summary} disabled={disabled} />
     <CollapsibleContent className="plan-editor-module-body">{children}</CollapsibleContent>
   </Collapsible>;
 }

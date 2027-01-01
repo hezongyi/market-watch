@@ -12,6 +12,16 @@ import { displayTime as qualityTime } from "../displayTime";
 import { actions, type Plan, type Step, type Workflow } from "./trading";
 
 export const reasons: Record<string, string> = {
+  BRIDGE_OFFLINE: "交易桥接未连接",
+  ACCOUNT_DISABLED: "账户执行已关闭",
+  EA_ONLINE: "MT4 交易程序离线",
+  BROKER_ONLINE: "券商连接中断",
+  TRADING_ALLOWED: "终端暂不允许交易",
+  SNAPSHOT_STALE: "券商快照待刷新",
+  SNAPSHOT_ERRORS: "券商快照异常",
+  COMPLETE: "券商快照不完整",
+  ENTRY_DEADLINE: "入场已到期，等待核对",
+  MANAGEMENT_DUE: "管理已到期，等待核对",
   trading_management: "交易管理进程未就绪",
   mt4_continuation: "MT4 行情接续未就绪",
   OPENING_WAIT:"等待开市报价稳定并核对入场边界",
@@ -313,6 +323,13 @@ export function versionNote(p: Plan) {
   );
 }
 
+export function minuteWarning(w?: Plan["workflow"]) {
+  const m = w?.minute_backlog;
+  if (!m) return;
+  const label = m.used >= m.limit ? "分钟缓存已满" : "分钟行情积压";
+  return label + " · " + m.used + "/" + m.limit + " 条，正在自动核对";
+}
+
 export function planPresentation(p: Plan): Presentation {
   const w = p.workflow;
   const base = legacyPresentation(p);
@@ -326,15 +343,29 @@ export function planPresentation(p: Plan): Presentation {
     return present("unknown", base.tone === "unknown" ? base.detail : undefined);
   if (w && !["processing", "watching", "ended"].includes(w.group))
     return present("reconcile", "分组待确认，数量暂不完整");
+  if (w && group === "watch" && w.reason_code === "ANALYSIS_INPUT_PENDING" &&
+      ["unstable", "recovering", "reconnecting"].includes(phase ?? "")) {
+    const progress = w.touch_progress;
+    const detail = Number(progress?.pending) > 0 ? "已挂单，行情核验期间仍可能成交"
+      : p.commands?.length === 0 ? "尚未提交挂单，行情核验通过后自动重试" : "行情核验中，请核对逐票进度";
+    return present("awaitingMarket", detail);
+  }
+  if (w && group==="watch" && (phase==="reconnecting"||w.reconnecting))
+    return {...present("reconnecting","连接中断，正在重连"), group, at:w.touch_progress?.verified_at??undefined};
   if (phase === "reconcile")
     key = w?.position_conflict || base.key === "positionConflict" ? "positionConflict" : "reconcile";
+  else if (w && group === "attention" && phase !== "renewal" && phase !== "gap_review" &&
+           phase !== "quality_review" && ["completed", "expired", "released", "transferred"].includes(p.state)) {
+    const code = w.outcome_code;
+    key = code && isStatusKey(code) && statuses[code][0] === "attention" ? code : "unfinished";
+  }
   else if (w && group === "ended") {
     const code = w.outcome_code ?? (phase === "completed" ? "closed" : phase);
     key = code && isStatusKey(code) && statuses[code][0] === "ended" ? code : "ended";
   } else if (draft && isUnboundManagement(p)) key = "unbound";
   else if (expiry) key = "draftExpired";
   else if (draft && p.spec.entry_draft_v1) key = "draft";
-  else if (!w) return base;
+  else if (!w) return base.group === "ended" && p.state !== "archived" ? present("unfinished") : base;
   else if (
     phase === "candidate" &&
     w.managing &&
@@ -363,6 +394,11 @@ export function planPresentation(p: Plan): Presentation {
     if (key === "withdrawn") view.note = withdrawalLabel(w.withdrawal_reason);
     return view;
   }
+  if (key === "recovering" && w.watch_gap?.recovered_at) view.detail = "连接已恢复，等待计划重新评估";
+  if (key === "interrupted") {
+    view.detail = reasons[w.reason_code] || "值守受阻，请核对执行记录（" + w.reason_code + "）";
+  }
+  if (key === "withdrawn") view.note = withdrawalLabel(w.withdrawal_reason);
   const notes: string[] = [];
   const progress = phase === "queued" ? "指令待发送" : phase === "receipt" ? "等待回执" : undefined;
   const commands = p.commands.filter((c) => w.in_flight?.includes(c.id));
@@ -403,7 +439,7 @@ export function planPresentation(p: Plan): Presentation {
       pending ||
       p.watch?.next ||
       (!w.last_checked_at ? "等待首次检查" : "等待入场条件");
-  } else if (key === "managed") {
+  } else if (key === "managed" || key === "paused_managed") {
     view.detail =
       phase === "pending" ? "已有挂单，等待成交或撤单确认" : managedAction(p) || p.watch?.next || "等待管理条件";
   } else if (key === "review") view.detail = p.entry_summary?.text || view.detail;
@@ -415,7 +451,7 @@ export function planPresentation(p: Plan): Presentation {
     view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;
   if (w.freshness === "stale" && w.pending > 0) notes.push("挂单为上次记录，等待核对");
-  if (key === "managed" && w.positions > 0) {
+  if ((key === "managed" || key === "paused_managed" || key === "fixed_stop") && w.positions > 0) {
     if (p.state === "paused_entries") notes.push("入场已暂停");
     if (w.remaining == null) notes.push("余量待核对");
     else if (!view.detail.includes("手"))

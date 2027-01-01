@@ -54,7 +54,7 @@ function targetR(rule:RuleFact,plan:Plan) {
   return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
 }
 type Navigate = (page: PlanPage, query?: URLSearchParams) => void;
-type Props = { cached?: boolean; onAdd?(): void; disabled: boolean; plan: Plan; currency: string; navigate: Navigate; rulesOnly?: boolean };
+type Props = { watchHero?: React.ReactNode; cached?: boolean; onAdd?(): void; disabled: boolean; plan: Plan; currency: string; navigate: Navigate; rulesOnly?: boolean };
 
 export function ruleQuery(rule: RuleFact) {
   const params = new URLSearchParams({ step: rule.step_id, module: rule.defensive ? "protection" : rule.module });
@@ -149,7 +149,7 @@ export function PlanDetailLinks({version,navigate}:{version:number;navigate:Prop
   </section>;
 }
 
-export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabled,rulesOnly}:Props) {
+export default function PlanOverview({watchHero,cached,plan,currency,navigate,onAdd,disabled,rulesOnly}:Props) {
   const orders=plan.broker_review!.orders;
   const [selected,select]=useState("");
   const rules = plan.rules ?? [];
@@ -171,12 +171,12 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
   const pnl=pnlSummary.missing?null:Number(pnlDecimal(pnlSummary.total));
   const reveal=(r:RuleFact)=>navigate("rule", ruleQuery(r));
   return <div className="oms-overview">
-    {!rulesOnly && <section className="hero" aria-label="计划状态">
+    {!rulesOnly && (watchHero ?? <section className="hero" aria-label="计划状态">
       {plan.state==="paused_entries" && <div className="pause-note">入场已暂停 · 已有持仓的管理规则继续有效</div>}
       {onAdd ? <div className="focus">
         <span className="spread"><span className="trade-gain">入场已完成</span><small>MT4 已确认</small></span>
         <strong className="focusTitle">仅券商止损</strong>
-        <span className="muted">{plan.state==="expired"?"管理期限已过，持仓仍在。请延长期限并审阅规则。":"尚未设置后续动作，可为已成交的持仓添加保护和退出规则。"}</span>
+        <span className="muted">{plan.state==="expired"?"管理已到期，持仓仍在。请审阅原规则并选择如何继续管理。":"尚未设置后续动作，可为已成交的持仓添加保护和退出规则。"}</span>
         <Button variant="outline" className="add-rules" disabled={disabled} onClick={onAdd}>添加管理规则</Button>
       </div> : next ? <button className="focus" type="button" onClick={()=>reveal(next)}>
         <span className="spread"><span className="kicker"><span className="pulse"/>
@@ -202,7 +202,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         <span><small>净浮盈亏 · {currency}</small><strong style={{color:pnl==null?undefined:pnl<0?"var(--down)":"var(--up)"}}>
           {pnl==null?"待核对":(pnl>0?"+":"")+money(pnl.toFixed(2))}</strong></span><ChevronRight size={15}/>
       </button>
-    </section>}
+    </section>)}
     <AllocationSummary plan={plan}/>
     <div className="spread"><strong>计划规则</strong>{orders.length>1?
       <MobileSelect label="查看持仓规则" value={ticket} onChange={select} items={orders.map(o=>({value:o.ticket,label:"#"+o.ticket}))}/>:
@@ -213,6 +213,9 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         const rule=items.find(r=>r.state==="waiting")??items[0];
         const entry=key==="entry";
         const scales=key==="add" ? scaleSteps(plan,ticket) : [];
+        if(watchHero&&key==="add"&&!items.length&&!scales.length)return null;
+        const fixed=watchHero&&!items.length&&!plan.managed_positions?.find(item=>item.ticket===ticket)?.original_fill_guard&&key==="protection"&&Number(current.sl)>0;
+        const takeProfit=watchHero&&!items.length&&key==="exit"&&Number(current.tp)>0;
         const scaleLabels=[...new Set(scales.map(s=>scaleStatus(plan,s)))];
         const identity = plan.managed_positions?.find(item => item.ticket === ticket);
         const originalGuard = key==="protection" ? identity?.original_fill_guard : undefined;
@@ -225,7 +228,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
           if (items.length === 1 && !originalGuard) query.set("step", items[0].step_id);
           navigate("rule", query);
         };
-        const ruleHint=onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
+        const ruleHint=takeProfit?"券商止盈 "+ticketPrice(current.tp!):fixed?"券商止损 "+ticketPrice(current.sl):onAdd&&key==="protection"?"券商止损 "+ticketPrice(current.sl):entry?ticketPrice(current.open_price)+" · "+displayDecimal(current.lots,2)+" 手":key==="protection"&&protectedNow&&rule&&["succeeded","completed"].includes(rule.state)&&items.length===1?((Number(current.sl)===Number(current.open_price)?"保本":"已保护")+" · 止损 "+ticketPrice(current.sl)):items.map(r=>
           (targetR(r,plan)?targetR(r,plan)+"R":ruleCondition(r))+" "+describe(r,plan)).join(" · ");
         const hint = originalGuard ? [
           "原成交柱保护 · "+originalGuard.timeframe, rule && originalGuardStatus(originalGuard.status), ruleHint,
@@ -233,7 +236,7 @@ export default function PlanOverview({cached,plan,currency,navigate,onAdd,disabl
         return <div className="rule" key={key}>
           <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} onClick={openRule}>
             <Icon size={19}/><span><b>{title}</b>{hint&&<small>{hint}</small>}</span>
-            <span className="rowVal">{entry?sourceLabel:rule?status(rule):originalGuard?originalGuardStatus(originalGuard.status):scaleLabels.length?(scaleLabels.length===1?scaleLabels[0]:"查看各规则"):"未设置"}</span><ChevronRight size={16}/>
+            <span className="rowVal">{entry?sourceLabel:takeProfit?"固定止盈":fixed?"固定止损":rule?status(rule):originalGuard?originalGuardStatus(originalGuard.status):scaleLabels.length?(scaleLabels.length===1?scaleLabels[0]:"查看各规则"):"未设置"}</span><ChevronRight size={16}/>
           </button>
         </div>;
       })}
@@ -295,9 +298,11 @@ export function PlanRuleDetail({ plan, params, navigate, footer, openOrder, disa
   const scale = module==="add" ? scaleSteps(plan,ticket).filter(s=>!step || s.id===step) : undefined;
   const configured = !!(originalGuard || rules.length || matching.length || scale?.length);
   const action = active && [targetR(active,plan) ? targetR(active,plan)+"R" : "",describe(active,plan)].filter(Boolean).join(" ");
-  const summary = entry ? (identity?.source_plan_id===null?"已接管":"已成交") : active ? status(active)+" · "+action : originalGuard ? originalGuardStatus(originalGuard.status) : configured?"已设置":"未设置";
+  const native=!configured&&order&&(module==="exit"&&Number(order.tp)>0?"券商止盈 "+displayDecimal(order.tp!,places):
+    module==="protection"&&Number(order.sl)>0?"券商止损 "+displayDecimal(order.sl,places):undefined);
+  const summary = native || (entry ? (identity?.source_plan_id===null?"已接管":"已成交") : active ? status(active)+" · "+action : originalGuard ? originalGuardStatus(originalGuard.status) : configured?"已设置":"未设置");
   const needsHandoff = module==="add" && !batch;
-  const note = entry ? "成交事实已锁定，调整规则和转交都不会重新开仓。" :
+  const note = native?"以该笔持仓的券商快照为准。":entry ? "成交事实已锁定，调整规则和转交都不会重新开仓。" :
     originalOnly ? "按原批准版本执行。这里只显示保护依据，不会重复设置止损。" :
     locked ? "保护规则已完成，风险基准仍沿用原始止损。" :
     needsHandoff && !configured ? "此持仓需通过转交管理添加加仓规则。审阅并批准后才会生效。" :

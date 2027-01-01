@@ -1,3 +1,5 @@
+import {WatchCard,notificationStatus} from "./WatchCard";
+import {OrderProgress} from "./OrderParts";
 import {stopText} from "./CandleStopFields";
 import { openingSummary } from "./opening";
 import {useStatusExplanation} from "./PlanStatusHelp";
@@ -23,7 +25,8 @@ import { createPortal } from "react-dom";
 import type { PlanPage } from "./planRoute";
 import MobileSheet from "../MobileSheet";
 import { Archive, ArrowRightLeft, BookOpen, ChevronRight, Layers, Pencil, ListChecks, Pause, Play, TriangleAlert, Unlink, type LucideIcon } from "lucide-react";
-import { ApiError, errorMessage } from "../../api";
+import {parseHealth} from "../health";
+import { api, ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { MobileConfirm } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
@@ -32,7 +35,7 @@ import PlanAdjustment from "./PlanAdjustment";
 import { triggerNames } from "./PositionRules";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline, { PlanEventDetail } from "./PlanWatchTimeline";
-import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, planPresentation, singleEntryReceipt } from "./planPresentation";
+import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, minuteWarning, planPresentation, singleEntryReceipt } from "./planPresentation";
 import { actions, orderTypes, phases, trading, type CaptureSource, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
 
 const reasons: Record<string, string> = {
@@ -80,25 +83,31 @@ function conditionText(step: Spec["steps"][number]) {
 
 const triggers: Record<string, string> = { immediate: "立即执行", cross_above: "上穿", cross_below: "下穿", expiry: "到期", drawing_cross: "穿越画线" };
 
-function stepActionText({intent, condition}: Step) {
+function stepActionText({intent, condition, cancel_entry_remainder}: Step) {
   const policy = condition?.managed_exit?.protection;
   if (policy) return protectionName(policy);
   if (intent.action === "modify" && intent.tp != null) return Number(intent.tp) ? "设置券商止盈" : "清除券商止盈";
   if (intent.sl_policy === "confirmed_trail_v1") return "移动保护";
   if (intent.sl_policy === "entry_break_even_v1") return "移至保本";
   if (intent.original_fraction) return "部分平仓";
-  if (intent.close_remaining) return "平全部余仓";
+  if (intent.close_remaining) return cancel_entry_remainder?"平全部余仓并撤销首仓余单":"平全部余仓";
   return actions[intent.action];
 }
 
 export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec; remaining?:string; showTitle?: boolean }) {
+  const touch=spec.entry_policy?.mode==="touch_v1";
   const entryTypeLabel = (step: Step) => {
     return orderTypes.find(t => t.value === step.intent.order_type)?.label || step.intent.order_type;
   };
   return <section className="trading-summary">
     {showTitle && <h3>{spec.title}</h3>}
+    {touch&&<>
+      <p>长期有效（GTC） · 券商触价挂单 · 请求 {spec.entry_policy?.parts} 份</p>
+      <p>手数不足时按可拆份数下单。部分成交后不补单，余单仍可能成交。断线期间仍可能按旧价成交。</p>
+      <NotificationStatus authorized={!!spec.notify_ntfy}/>
+    </>}
     {(spec.opening_policy_v3??spec.opening_policy_v2) && <p>开市策略 · {openingSummary((spec.opening_policy_v3??spec.opening_policy_v2)!)}</p>}
-    <dl className="mobile-facts">{spec.entry_deadline && <div><dt>停止新入场</dt><dd>{displayTime(spec.entry_deadline)}{remaining && <><br/>{remaining}</>}</dd></div>}<div><dt>{spec.entry_deadline ? "持仓管理截止" : spec.steps.some(s => s.condition?.capture) ? "停止新入场" : "有效至"}</dt><dd>{spec.management_end==="until_flat"?"至全部平仓":displayTime(spec.expires_at)}</dd></div>
+    <dl className="mobile-facts">{spec.entry_deadline && <div><dt>停止新入场</dt><dd>{displayTime(spec.entry_deadline)}{remaining && <><br/>{remaining}</>}</dd></div>}<div><dt>{touch?"持仓管理":spec.entry_deadline ? "持仓管理截止" : spec.steps.some(s => s.condition?.capture) ? "停止新入场" : "有效至"}</dt><dd>{spec.management_end==="until_flat"?"至全部平仓":displayTime(spec.expires_at)}</dd></div>
       <div><dt>账户累计风险上限</dt><dd>{spec.max_account_risk_usd} USD</dd></div></dl>
     {spec.add_deadline && <p>加仓截止 {displayTime(spec.add_deadline)} · 最多 {spec.max_adds} 次 · 组上限 {spec.group_budget_usd} USD</p>}
     {spec.steps.filter(step => step.intent.action === "close").length > 1 && <p>退出同时触发时按下列顺序，以上一步券商确认后的余量为准。</p>}
@@ -125,7 +134,8 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
             `收盘${step.condition.signal.direction==="above"?"高于":"低于"} ${step.intent.price} 后市价执行 · ${step.condition.signal.window_minutes} 分钟内 · 最多追入 ${step.condition.signal.max_chase_atr} ATR14`}</dd></div>
         </>}
         {step.module==="add"&&<div><dt>同向加仓</dt><dd>{step.requires_break_even?"仅原仓保本后":"无需保本"} · {step.intent.sizing==="risk_budget_usd_v1"?"按风险计算，上限见数量":"固定手数"}</dd></div>}
-        {!!step.targets?.length&&<div><dt>退出范围</dt><dd>整组 · 最多 {step.targets.length} 笔</dd></div>}
+        {touch&&step.intent.close_remaining?<div><dt>首仓剩余挂单</dt><dd>{step.cancel_entry_remainder?"触发全平时同时请求撤单。撤单前新成交不追加平仓。":"不撤销，仍可能成交"}</dd></div>:
+          !!step.targets?.length&&<div><dt>退出范围</dt><dd>{touch?"首仓全部已成交票":"整组 · 最多 "+step.targets.length+" 笔"}</dd></div>}
         {!step.condition?.capture && step.intent.order_type && <div><dt>方向</dt><dd>{entryTypeLabel(step)}</dd></div>}
         <div><dt>{step.intent.sizing === "risk_budget_usd_v1" ? "手数上限" : "数量"}</dt><dd>{step.portions?`平 1 份 · 共 ${step.portions} 份 · 末份清余量`:step.intent.original_fraction?.includes("/")?"原仓 "+step.intent.original_fraction:step.intent.close_remaining ? "全部已核实余仓" : step.intent.original_fraction ? `原始仓位的 ${Number(step.intent.original_fraction) * 100}%（按最小步长向下取整）` : step.intent.lots ? `${step.intent.lots} 手` : "保持原数量"}</dd></div>
         {step.module === "protection" && step.intent.tp != null && <div><dt>券商止盈</dt><dd>{Number(step.intent.tp) ? `${step.intent.tp} · 整张票全部余仓` : "清除"} · 保留现有止损</dd></div>}
@@ -140,7 +150,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
         {step.condition?.capture ? <>
           <div><dt>{step.condition.capture.trigger==="close"?"收盘确认":"滚动挂单"}</dt><dd>{step.condition.capture.timeframe} {captureText(!!step.intent.order_type?.startsWith("buy"),step.condition.capture.entry_offset_v1)}</dd></div>
           <div><dt>初始止损</dt><dd>{step.initial_stop_v1?stopText(step.initial_stop_v1,step.intent.order_type==="buy_stop"):step.capture_fixed_sl??(step.intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14")}</dd></div>
-          <div><dt>最大追入</dt><dd>{step.condition.capture.max_chase_atr} × ATR14</dd></div>
+          {!touch&&<div><dt>最大追入</dt><dd>{step.condition.capture.max_chase_atr} × ATR14</dd></div>}
           {(spec.schema_version!==2||step.condition.capture.protect_fill)&&<div><dt>原成交柱保护</dt><dd>{step.intent.order_type==="buy_stop"?"成交柱低点 − 0.3 ATR14（只收紧）":"成交柱高点 + 0.3 ATR14（只收紧）"}</dd></div>}
           <div><dt>止盈</dt><dd>{step.intent.tp || "未设置"}</dd></div>
           <div><dt>日界线</dt><dd>{step.condition.capture.calendar === "ny17" ? "纽约 17:00" : "UTC 00:00"}</dd></div>
@@ -169,7 +179,7 @@ export function PlanSummary({ spec, remaining, showTitle = true }: { spec: Spec;
       </dl></TradingDisclosure>
     </section>)}
     {spec.attached && <p className="more-description">R 以接管时的入场价与止损距离计算。到期停止管理，保留券商已有止损。</p>}
-    {spec.steps.some(s => s.condition?.capture) && <p className="more-description">只入场一次。无券商到期支持时，离线期间挂单可能继续有效。</p>}
+    {!touch&&spec.steps.some(s => s.condition?.capture) && <p className="more-description">只入场一次。无券商到期支持时，离线期间挂单可能继续有效。</p>}
     <p className="more-description">{spec.notify_ntfy ? "按交易告警设置推送。" : "仅记录事件。"}成交价与实际损失以券商回报为准。</p>
   </section>;
 }
@@ -189,7 +199,8 @@ function PlanReviewFacts({ spec }: { spec: Spec }) {
     {intent && (capture || intent.sl || entry?.initial_stop_v1) && <div><dt>初始止损</dt><dd>{entry?.initial_stop_v1?stopText(entry.initial_stop_v1,!!intent.order_type?.startsWith("buy")):entry?.capture_fixed_sl??(capture ? (intent.order_type==="buy_stop"?"前低 − 0.3 × ATR14":"前高 + 0.3 × ATR14") : price(intent.sl))}</dd></div>}
     {!!management.length && <div><dt>管理动作</dt><dd>{management.join(" · ")}</dd></div>}
     <div><dt>风险上限</dt><dd>{price(spec.max_account_risk_usd)} USD</dd></div>
-    <div><dt>{capture || spec.entry_deadline ? "停止新入场" : "有效至"}</dt><dd>{displayTime(spec.entry_deadline || spec.expires_at)}</dd></div>
+    {spec.entry_policy?.mode==="touch_v1" ? <div><dt>长期有效（GTC）</dt><dd>请求 {spec.entry_policy.parts} 份 · 管理至全部平仓</dd></div> :
+      <div><dt>{capture || spec.entry_deadline ? "停止新入场" : "有效至"}</dt><dd>{displayTime(spec.entry_deadline || spec.expires_at)}</dd></div>}
     {spec.entry_deadline && <div><dt>持仓管理截止</dt><dd>{spec.management_end==="until_flat"?"至全部平仓":displayTime(spec.expires_at)}</dd></div>}
   </dl>;
 }
@@ -239,6 +250,9 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const [accepted,setAccepted]=useState<string>();
   const checked=!!impact?.impact_digest && accepted===impact.impact_digest;
   const needsCheck=requiresImpactCheck(impact)&&!checked;
+  const historyPanel=useRef<HTMLElement>(null);
+  const brokerList=useRef<HTMLDetailsElement>(null);
+  const entryPanel=useRef<HTMLDivElement>(null);
   const initialReviews=useRef<Record<string,string>>({});
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [archiveConfirm, setArchiveConfirm] = useState(false);
@@ -278,6 +292,11 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const freshDraft = isUnapprovedDraft(plan);
   const marketDraft = isMarketEntryDraft(plan);
   const deferredDraft = isDeferredEntryDraft(plan);
+  const progress=plan.entry_progress??plan.workflow?.touch_progress;
+  const watchEntry=!!(plan.watch_protection && plan.spec.entry_policy && !progress?.triggered &&
+    !review?.orders.some(o=>o.status==="position"));
+  const needsTouch=account.touch_entry_v1===true && !plan.approved_version && plan.spec.steps[0]?.intent.action==="open" && !plan.spec.entry_policy;
+  const blockedPolicy=needsTouch || (plan.spec.entry_policy?.mode==="touch_v1"&&!account.touch_entry_v1);
   const deferredStart = !!plan.entry_preparation && !plan.commands.some(c =>
     c.version == null || c.version === plan.approved_version || plan.workflow?.in_flight.includes(c.id));
   const deferredArchive = !!plan.entry_preparation && !plan.commands.length && !plan.managed_positions?.length;
@@ -333,7 +352,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       if (preview.plan_id !== plan.id || preview.version !== plan.version || preview.digest !== plan.digest)
         throw new Error("计划版本已变化，请刷新后重新审阅");
       const message = !deferredDraft ? "" : preview.issues.length ? preview.steps?.find(s=>s.error)?.error?.message || preview.issues.join("、") :
-        entryEstimate(preview);
+        entryEstimate(preview,plan.spec.entry_policy?.parts);
       setEntryReview({key:reviewKey,message,activation:"activation" in preview?preview.activation:undefined,queue:preview.exit_queue,valid:!preview.issues.length});
     }).catch(error => {
       if (active) setEntryReview({key:reviewKey,message:errorMessage(error),valid:false});
@@ -367,7 +386,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       })}>确认解除托管</Button>
     </footer>, footer)}
   </div>;
-  if (page === "edit") return <PlanAdjustment focusModule={params.get("module")} footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
+  if (page === "edit") return <PlanAdjustment continuousAvailable={demo && account.until_flat_available===true} focusModule={params.get("module")} footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
     plan={plan} accountId={accountId} accountIdentity={accountIdentity} attempt={pendingAmendment}
     ruleContext={review?.orders[0] && {accountId,online,tick:instruments?.find(i=>i.symbol===review.orders[0].symbol)?.tick_size,symbol:review.orders[0].symbol,side:review.orders[0].order_type,
       source:exitSources?.[review.orders[0].symbol],currency,demo,
@@ -385,6 +404,10 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     (paused && tone==="paused")))) && !unapprovedRevision &&
     review?.complete && review.orders.length>0 && review.orders.every(o=>o.status==="position") && !interrupted;
   const positions = review?.orders.filter(order => order.status === "position") ?? [];
+  const held=account.watch_v1 && group==="watch" && !terminal && !unapprovedRevision && !interrupted &&
+    !plan.workflow?.position_conflict && !!plan.workflow?.watch_orders?.length && review?.complete &&
+    positions.length===review.orders.length && positions.length===plan.workflow.watch_orders.length &&
+    positions.every(o=>plan.workflow!.watch_orders!.some(t=>t.ticket===o.ticket&&t.status==="position"));
   const canTransfer = !!(manage && !terminal && plan.state !== "archived" && !unapprovedRevision);
   if(page === "positions")return <div className="mobile-trading plan-sheet">
     {positions.length > 0 ?
@@ -462,7 +485,17 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const changeControl=(name:string,rule?:string)=>void act(rule?name+"/"+rule:name,async key=>{
     updated(await trading.workflowControl(accountId,plan,name,key,rule));
   },true);
-  const showHistory=!!(replay || plan.state==="archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length));
+  const gap = plan.workflow?.watch_gap;
+  const showHistory=!!((account.watch_v1&&group==="ended"&&presentation.key==="closed"&&!outstanding&&!review?.orders.length)||replay || plan.state==="archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length));
+  const closedCard=account.watch_v1&&!freshDraft&&!deferredArchive&&showHistory&&group==="ended"&&presentation.key==="closed"&&!!plan.approved_version&&
+    plan.state!=="archived"&&!outstanding&&!review?.orders.length;
+  const pendingCard=account.watch_v1&&group==="watch"&&!held&&!showHistory&&!unapprovedRevision&&
+    !terminal&&!plan.workflow?.position_conflict&&review?.complete&&review.orders.some(o=>o.status==="pending")&&
+    review.orders.length===plan.workflow?.watch_orders?.length&&review.orders.every(o=>plan.workflow!.watch_orders!.some(t=>t.ticket===o.ticket&&t.status===o.status));
+  const showEntry=!filledEntry && !terminal && !unapprovedRevision && step?.module==="entry" && plan.approved_spec && !positions.length && !stopped;
+  const ticketSummary=<><WatchCard account={account} plan={plan} detail stale={!!cached||!online}/>
+    <small className="watch-notice">外部通知 · {notificationStatus(account)}</small></>;
+  const actionFooter=editorDraft||renewal||unbound||pendingAmendment||waitingForApproval||(canActivate&&!filledEntry)||archiveAction||error||quoteNotice;
   const statusLine=<div className="oms-current-status">
     {statusHelp.trigger}
     {presentation.note && <small>{presentation.note}</small>}
@@ -479,7 +512,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
               plan.commands.find(command => command.state === "unknown")!.id}))}>核对原指令</Button> :
             <Button variant="outline" onClick={openLogs}>打开交易日志</Button>}
         </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
-          archiveExpired ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
+          archiveExpired && !plan.workflow?.outcome_code ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
           plan.workflow?.quality && group!=="ended" && tone!=="review" ? <p>{next}</p> :
           tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
@@ -495,17 +528,25 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     <MobileSheet open={page === "manage"} title="计划管理" description={accountLabel + " · v" + plan.version}
       className="plan-management-menu" close={back} dismissible={!busy}>
       <div className="plan-management-groups">
-        <section>
+        {closedCard?<section>
+          {archiveAction&&<>
+            <ManagementRow icon={Archive} title="核对后归档" disabled={((freshDraft||deferredArchive)?draftDisabled:disabled)||busy}
+              onClick={()=>void act("archive",key=>trading.control(accountId,plan,"archive",key),freshDraft||deferredArchive)}/>
+            <ManagementRow icon={TriangleAlert} danger title="作废并归档" disabled={((freshDraft||deferredArchive)?draftDisabled:disabled)||busy}
+              onClick={()=>setVoidConfirm(true)}/>
+          </>}
+        </section>:<section>
           <ManagementRow icon={Layers} title="管理持仓" disabled={busy} onClick={() => navigate("positions")}/>
-          <ManagementRow icon={Pencil} title="调整计划" disabled={disabled || busy} onClick={() => editorDraft || (actions && !actions.positions && plan.entry_preparation && restoreEntry(plan) && !terminal) ? editDraft(plan) : navigate("edit")}/>
+          <ManagementRow icon={Pencil} title="调整计划" hint={watchEntry && Number(progress?.pending)>0 ?
+            "可先编辑。重新批准前须暂停新增并核实全部撤单，原票仍可能成交" : undefined} disabled={disabled || busy} onClick={() => watchEntry || editorDraft || (actions && !actions.positions && plan.entry_preparation && restoreEntry(plan) && !terminal) ? editDraft(plan) : navigate("edit")}/>
           {canTransfer && !stopped && positions.length > 0 &&
             <ManagementRow icon={ArrowRightLeft} title="转交管理" disabled={disabled || busy} onClick={() => manage!("transfer")}/>}
-        </section>
+        </section>}
         {plan.state !== "archived" && !!plan.approved_version && <>
           {actions && <section>
             {hasApprovedRevision && <ManagementRow icon={Unlink} title="撤回本次修改" hint="保留原批准版本" disabled={!permits("withdraw")||draftDisabled||busy} onClick={()=>changeControl("withdraw")}/>}
-            {!terminal && !actions.positions && plan.entry_preparation && !actions.entry_cancelled && !stopped &&
-              <ManagementRow icon={TriangleAlert} danger title="取消本次入场" hint="按授权撤单，已成交持仓继续管理" disabled={!permits("cancel_entry")||draftDisabled||busy} onClick={()=>changeControl("cancel_entry")}/>}
+            {!terminal && (!actions.positions || Number(progress?.pending)>0) && plan.entry_preparation && !actions.entry_cancelled && !stopped &&
+              <ManagementRow icon={TriangleAlert} danger title={progress?.triggered?"撤销剩余挂单":"取消本次入场"} hint="按授权撤单，已成交持仓继续管理" disabled={!permits("cancel_entry")||draftDisabled||busy} onClick={()=>changeControl("cancel_entry")}/>}
             {plan.approved_spec?.steps.some(s=>s.condition?.scale) && !terminal && !stopped && actions.add_control!=="stop_add" && <>
               {!actions.add_control && scaleRules.map((step,index)=>{
                 const id=step.rule_id;
@@ -526,7 +567,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
             </>}
           </section>}
           {(canPause || canResume || canStop) && <section>
-            {canPause && <ManagementRow icon={Pause} title={actions?"暂停新增风险":"暂停新增入场"} hint="保留保护与平仓" disabled={(actions?draftDisabled:disabled) || busy}
+            {canPause && <ManagementRow icon={Pause} title={actions?"暂停新增风险":"暂停新增入场"} hint={watchEntry?"将逐票撤销首仓挂单。已成交持仓继续管理":"保留保护与平仓"} disabled={(actions?draftDisabled:disabled) || busy}
               onClick={() => actions ? changeControl("pause_risk") : void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}/>}
             {canResume && <ManagementRow icon={Play} title={stopped ? "恢复动态管理" : "恢复新增入场"}
               disabled={activationBlocked || (deferredStart ? draftDisabled : disabled) || busy}
@@ -552,18 +593,56 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       </div>
     </MobileSheet>
     {statusHelp.overlays}
-    {(overview || showHistory) && statusLine}
+    {gap && <section className="plan-detail-card" aria-label="中断记录">
+      <p>值守中断 · {reasons[gap.reason] || gap.reason}</p>
+      <p>{displayTime(gap.since)} 起{gap.recovered_at && "，" + displayTime(gap.recovered_at) + " 恢复核验"}</p>
+      {plan.workflow?.phase==="gap_review"
+        ? <p>请核对期间的行情和交易记录，确认有无漏执行。确认记录不会补单或改变持仓。</p>
+        : plan.workflow?.running && <p>{gap.recovered_at ? "连接已恢复，等待计划重新评估。" : "系统正在重试，恢复后会重新检查计划。"}</p>}
+      <Button variant="outline" onClick={openLogs}>查看交易日志</Button>
+      {actions?.phase==="gap_review" && gap.recovered_at && <Button disabled={draftDisabled||busy}
+        onClick={()=>changeControl("review_gap")}>已核对中断记录</Button>}
+    </section>}
+    {closedCard?<section className="watch-pending">
+      <div className="watch-heading"><b>● 核对结果</b>{statusLine}</div>
+      <div className="watch-focus"><strong>已结束</strong><span>{presentation.detail}</span></div>
+      <span>{cached||!online||!review?.complete?"当前快照待核实":"余仓 0 手 · 余单 0 票"}</span>
+    </section>:((overview&&!held) || showHistory) && statusLine}
+    {pendingCard&&!showEntry&&<section className="watch-pending" aria-label="计划状态">{statusLine}
+      {positions.length>0&&<div className="watch-focus"><strong>部分成交</strong>
+        <span>余单仍可能成交{plan.watch_protection?"，不补挂、不滚动":""}</span></div>}
+      {ticketSummary}
+    </section>}
+    {account.watch_v1&&!showHistory&&!held&&!pendingCard&&<><WatchCard account={account} plan={plan} detail stale={!!cached||!online}/><small>外部通知 · {notificationStatus(account)}</small></>}
     {showHistory ?
-      <section aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
+      <section ref={historyPanel} aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
         status={(replay && historyLabel(replay)) || label}
         currency={currency} online={online} initial={replay} openPlan={openPlan}/></section> :
-    overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate}
+    held||overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate}
+      watchHero={held?<><section className="hero watch-hero" aria-label="计划状态">
+        <div className="watch-heading"><b>● 持仓 {positions.length} 笔</b>{statusLine}</div>
+        <button type="button" className="watch-open" onClick={()=>navigate("positions")}>
+          <WatchCard account={account} plan={plan} detail hero stale={!!cached||!online}/>
+        </button>
+      </section><small className="watch-notice">外部通知 · {notificationStatus(account)}</small></>:undefined}
       onAdd={presentation.single && editable ? ()=>navigate("edit") : undefined} disabled={disabled||busy}/> :
-    !filledEntry && !terminal && !unapprovedRevision && step?.module==="entry" && plan.approved_spec && !positions.length && !stopped ?
-      <EntryWatch plan={plan} account={account} step={step} live={online&&!cached} pending={!!review?.orders.length}
-        header={statusCard} summary={spec=><PlanSummary spec={spec} showTitle={false}/>}/> :
+    showEntry ?
+      <div ref={entryPanel}><EntryWatch plan={plan} account={account} step={step} live={online&&!cached&&!plan.workflow?.reconnecting&&plan.workflow?.freshness!=="stale"} pending={!!review?.orders.length}
+        ticketSummary={pendingCard?ticketSummary:undefined}
+        header={pendingCard?<>{statusLine}<strong className="focusTitle">{progress?.triggered?"等待余单核对":step.intent.order_type==="sell_stop"?"等待触价卖出":step.intent.order_type==="buy_stop"?"等待触价买入":label}</strong></>:statusCard} summary={spec=><PlanSummary spec={spec} showTitle={false}/>}/></div> :
+    pendingCard?null:
     <section className="oms-overview" aria-label="计划状态">{statusCard}</section>}
 
+    {pendingCard&&positions.length>0&&<div className="oms-overview">
+      <section className="group">
+        <button className="row" onClick={()=>navigate("rules")}><ListChecks size={19}/><span><b>计划规则</b></span><small>逐票查看</small><ChevronRight size={16}/></button>
+      </section>
+    </div>}
+    {plan.workflow?.minute_backlog && <p className="plan-supplement">{minuteWarning(plan.workflow)}</p>}
+    {plan.watch_scope&&<details><summary>已成交持仓保护 v{plan.watch_scope.version} · 余单沿用 v{plan.approved_version}</summary>
+      <p>{plan.managed_positions?.filter(p=>Object.values(plan.watch_scope!.spec.positions??{}).includes(p.position_id)).map(p=>"#"+p.ticket).join("、")}</p>
+      <PlanSummary spec={plan.watch_scope.spec} showTitle={false}/></details>}
+    {progress&&!(account.watch_v1&&showHistory)&&<OrderProgress progress={progress} offline={!!cached||!online||plan.workflow?.phase==="reconnecting"||plan.workflow?.freshness==="stale"}/>}
     <ScaleProgress plan={plan}/>
     {!terminal && (waitingForApproval ? plan.spec : plan.approved_spec)?.steps.filter(s=>s.condition?.scale).map(s=>{
       const current = waitingForApproval ? plan.spec : plan.approved_spec!;
@@ -573,7 +652,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       return <ScaleReview tick={instruments?.find(i=>i.symbol===s.intent.symbol)?.tick_size} key={s.id} accountId={accountId} spec={current} step={s} ticket={ticket}/>;
     })}
     <ScaleSummary step={plan.spec.pending_scale}/>
-    {!overview && <AllocationSummary plan={plan}/>}
+    {!held && !overview && <AllocationSummary plan={plan}/>}
     {review && !unbound && <div className="trading-review plan-sheet-review">
       {Object.entries(review.quantity_difference).map(([ticket, lots]) => <p role="alert" key={ticket}>#{ticket} 数量待核对，差额 {lots} 手</p>)}
       {Object.keys(review.protection_conflicts).map(ticket => <p role="alert" key={ticket}>#{ticket} 保护与确认值不一致</p>)}
@@ -611,7 +690,9 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       <ExitQueueReview queue={currentReview?.queue}/>
       {initial || deferredDraft || plan.spec.split_entry?<PlanSummary spec={plan.spec} remaining={remaining} showTitle={false}/>:<PlanReviewFacts spec={plan.spec} />}
     </section>}
-    {!overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
+    {pendingCard&&review?<details ref={brokerList} className="watch-pending"><summary>逐票核对 · {review.orders.length} 笔</summary>
+      <PlanBrokerOrders review={review} openOrder={openOrder}/></details>:
+      !held && !overview && review && !!review.orders.length && <PlanBrokerOrders review={review} openOrder={openOrder} />}
     {showWatchPrices && <dl className="plan-sheet-facts">
       {!w.filled && w.entry && <div><dt>计划参考入场</dt><dd>{price(w.entry)}{w.lots && ` · ${price(w.lots)} 手`}</dd></div>}
       {!w.filled && w.candidate_sl && w.candidate_at && <div><dt>最近计算止损</dt><dd>{price(w.candidate_sl)} · {displayTime(w.candidate_at,true)}</dd></div>}
@@ -623,10 +704,34 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     {review && !review.orders.length && review.complete && !waitingForApproval && step?.module!=="entry" && group === "watch" &&
       <p className="plan-sheet-muted plan-sheet-empty">最近券商快照中没有可确认的关联持仓或挂单。</p>}
 
-    {!overview && <div className="oms-overview">
+    {!held && !overview && <div className="oms-overview">
       <PlanDetailLinks version={plan.version} navigate={navigate}/>
     </div>}
-    {plan.state !== "archived" && (editorDraft || renewal || unbound || pendingAmendment || waitingForApproval || (canActivate && !filledEntry) || archiveAction || error || quoteNotice) && footer && createPortal(
+    {closedCard&&error&&<p role="alert">{error}</p>}
+    {closedCard && footer && createPortal(<div className="mobile-sheet-actions trading-actions oms-actions">
+      <Button variant="outline" onClick={()=>{
+        const panel=historyPanel.current;
+        const order=panel?.querySelector<HTMLButtonElement>(".plan-history-order");
+        (order??panel)?.scrollIntoView({block:"center"});
+        order?.focus({preventScroll:true});
+      }}>查看订单</Button>
+      <Button onClick={back}>返回列表</Button>
+    </div>,footer)}
+    {pendingCard && footer && !actionFooter && createPortal(
+      <div className="mobile-sheet-actions trading-actions oms-actions">
+        {positions.length>0&&<Button variant="outline" onClick={()=>navigate("positions")}>查看持仓 · {positions.length}</Button>}
+        <Button onClick={()=>{const list=brokerList.current;if(list){list.open=true;list.scrollIntoView({block:"start"});}}}>查看挂单</Button>
+        {showEntry&&step?.condition?.signal?.basis==="trend"&&<Button variant="outline" onClick={()=>{
+          const chart=entryPanel.current?.querySelector<HTMLButtonElement>(".entry-chart");
+          if(chart&&!chart.disabled)chart.click();else navigate("rules");
+        }}>查看趋势线</Button>}
+      </div>,footer)}
+    {held && footer && !actionFooter && createPortal(
+      <div className="mobile-sheet-actions trading-actions oms-actions">
+        <Button variant="outline" onClick={()=>navigate("positions")}>查看持仓 · {positions.length}</Button>
+        <Button disabled={disabled||busy} onClick={()=>navigate("edit")}>调整计划</Button>
+      </div>,footer)}
+    {!closedCard && plan.state !== "archived" && actionFooter && footer && createPortal(
     <div className="trading-actions mobile-sheet-actions plan-actions oms-actions" data-market-draft={marketDraft && !draftExpired}>
       {renewal && !pendingAmendment && !waitingForApproval && <Button disabled={disabled || busy || cached}
         onClick={()=>navigate("edit",new URLSearchParams({renew:"1"}))}>继续管理</Button>}
@@ -635,18 +740,19 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {quoteNotice && <p role="status" className="plan-sheet-muted draft-quote-notice">{quoteNotice}</p>}
       {(reviewing || pendingAmendment) && <Button disabled={disabled || busy}
-        onClick={() => batch ? manage?.("review") : navigate("edit")}>
+        onClick={() => watchEntry ? editDraft(plan) : batch && !plan.watch_protection ? manage?.("review") : navigate("edit")}>
         {pendingAmendment ? "核对批准结果" : "审阅修改"}
       </Button>}
       {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}
-      {waitingForApproval && deferredDraft && currentReview?.activation?.enabled && !reviewing &&
+      {waitingForApproval&&blockedPolicy&&<p role="alert">{needsTouch?"旧版入场须明确改为长期触价挂单后重新审阅":"当前账户未开放触价计划"}</p>}
+      {waitingForApproval && !blockedPolicy && deferredDraft && currentReview?.activation?.enabled && !reviewing &&
         <Button variant="outline" disabled={draftDisabled||busy||!currentReview.valid}
-          onClick={()=>void act("approveOnly",async key=>updated(await trading.approveEntry(accountId,plan,key)),true)}>仅批准</Button>}
-      {waitingForApproval && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
+          onClick={()=>void act("approveOnly",async key=>updated(await trading.approveEntry(accountId,plan,key,account.watch_v1?currentReview?.activation:undefined)),true)}>仅批准</Button>}
+      {waitingForApproval && !blockedPolicy && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
         if (deferredDraft) {
           updated(currentReview?.activation?.enabled
             ? await session.approveAndStart(accountId,plan,currentReview.activation)
-            : await trading.approveEntry(accountId, plan, key));
+            : await trading.approveEntry(accountId,plan,key,account.watch_v1?currentReview?.activation:undefined));
           return;
         }
         if(initial){
@@ -695,4 +801,20 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         void act("void", key => trading.control(accountId, plan, "archive", key, "voided"), freshDraft || deferredArchive);
       }} />}
   </div>;
+}
+
+function NotificationStatus({authorized}:{authorized:boolean}){
+  const [status,setStatus]=useState("外部通道状态待核实");
+  useEffect(()=>{
+    if(!authorized)return;
+    const controller=new AbortController();
+    api("/health",undefined,controller.signal).then(parseHealth).then(h=>{
+      if(controller.signal.aborted)return;
+      if(h.ntfy_configured===false)setStatus("外部通知未配置");
+      else if(h.delivery_enabled===false)setStatus("外部通知未启用");
+      else if(h.ntfy_configured && h.delivery_enabled)setStatus("已启用外部通知，送达需另行核实");
+    }).catch(()=>{ /* A failed health check cannot establish delivery. */ });
+    return ()=>controller.abort();
+  },[authorized]);
+  return <p>站内通知 · {authorized?status:"未授权外部通知"}</p>;
 }

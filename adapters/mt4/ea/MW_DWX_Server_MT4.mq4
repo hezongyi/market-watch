@@ -4,7 +4,7 @@
 // Project changes: exact demo binding, atomic snapshots, durable UUID journal,
 // generation/deadline fencing, ticket preconditions, omitted protection retention.
 #property strict
-#property version "1.115"
+#property version "1.116"
 #include "QuoteClock.mqh"
 
 input string TerminalId = "SET-ISOLATED-DEMO-ID";
@@ -119,6 +119,7 @@ string SelectedOrder(bool historical=false) {
       (StringFind(OrderComment(),"MW:")==0 ? ",\"comment\":"+Q(StringSubstr(OrderComment(),0,23)) : "")+
       ",\"order_type\":"+Q(TypeName(OrderType()))+",\"lots\":"+N(OrderLots())+
       ",\"open_price\":"+N(OrderOpenPrice())+",\"sl\":"+N(OrderStopLoss())+",\"tp\":"+N(OrderTakeProfit())+
+      (status=="pending" && OrderExpiration()==0 ? ",\"gtc\":true" : "")+
       (OrderExpiration()>0 ? ",\"expiration\":"+IntegerToString(UtcExpirationMillis(OrderExpiration())) : "")+
       ",\"status\":"+Q(status)+",\"broker_time\":"+Q(TimeToString(historical ? OrderCloseTime():OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
       ",\"open_time\":"+Q(TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS))+
@@ -183,7 +184,7 @@ void Publish() {
    }
    if(balance!=AccountBalance() || credit!=AccountCredit() || OrdersHistoryTotal()!=historyTotal) complete=false;
    Atomic("snapshot.json","{\"identity\":"+Identity()+",\"sequence\":1,\"captured_at\":"+IntegerToString(utc)+
-      ",\"ea_build\":\"1.115\",\"pending_modify_expiry_v1\":true,\"trend_guard_v1\":true,\"ticket_identity_v1\":true,\"pending_fill_identity_v1\":true,\"pending_expiry_v1\":true,\"split_pending_expiry_v1\":true,\"pending_expiry_receipt_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
+      ",\"ea_build\":\"1.116\",\"pending_gtc_v1\":true,\"pending_modify_expiry_v1\":true,\"trend_guard_v1\":true,\"ticket_identity_v1\":true,\"pending_fill_identity_v1\":true,\"pending_expiry_v1\":true,\"split_pending_expiry_v1\":true,\"pending_expiry_receipt_v1\":true,\"broker_credit\":"+N(credit)+",\"closed_net\":"+N(closedNet)+",\"cash_operations\":"+cash+"],\"broker_clock\":"+IntegerToString((long)TimeCurrent())+",\"ea_online\":true,\"broker_online\":"+B(IsConnected())+",\"trading_allowed\":"+B(Permitted())+
       ",\"balance\":"+N(balance)+",\"equity\":"+N(AccountEquity())+",\"free_margin\":"+N(AccountFreeMargin())+
       ",\"instruments\":"+rules+"],\"quotes\":"+quotes+"},\"usd_chf_quote\":"+(AccountCurrency()=="CHF"?QuoteJson("USDCHF"):"null")+",\"orders\":"+orders+"],\"history\":"+history+
       "],\"history_from\":null,\"history_truncated\":true,\"complete\":"+B(complete)+",\"errors\":[]"+OpeningJson()+MinuteHistory(symbols)+"}");
@@ -224,10 +225,21 @@ bool RecoverCancellation(string &p[]) {
    Result(p[1],p[2],"succeeded","cancellation confirmed by broker history",true,SelectedOrder(true));
    return true;
 }
+// Only a broker pending type may carry the dedicated 31-field GTC policy.
+// Neither a bare legacy record nor zero in its deadline slot selects this policy.
+bool GtcPriceReady(string s,int type,double price,double spread,double point) {
+   double bid=MarketInfo(s,MODE_BID),ask=MarketInfo(s,MODE_ASK);
+   if(type<OP_BUYLIMIT || type>OP_SELLSTOP || point<=0 || price<=0 ||
+      bid<=0 || ask<bid || ask-bid>spread || !QuoteFresh(s)) return false;
+   bool upper=type==OP_BUYSTOP || type==OP_SELLLIMIT;
+   double market=(type==OP_BUYSTOP || type==OP_BUYLIMIT)?ask:bid;
+   double gap=MathMax(MarketInfo(s,MODE_STOPLEVEL),MarketInfo(s,MODE_FREEZELEVEL))*point;
+   return (upper?1:-1)*(price-market)>gap;
+}
 void Execute() {
    string text=Read("command.tsv"); if(text=="") return;
    string p[]; int fields=StringSplit(text,'\t',p);
-   if(fields!=27 && fields!=28 && fields!=29 && fields!=30 && fields!=34) return;
+   if(fields!=27 && fields!=28 && fields!=29 && fields!=30 && fields!=31 && fields!=34) return;
    string id=p[1],hash=p[2];
    if(StringLen(id)!=36 || StringFind(id,"\\")>=0 || StringFind(id,"/")>=0) return;
    if(FileIsExist(root+id+".result.json")) {
@@ -248,7 +260,8 @@ void Execute() {
       highestGeneration=generation;
    }
    if(p[3]!=lease[0] || (long)TimeGMT()>StringToInteger(lease[1])) return;
-   if(p[0]!=FileProtocol() || !Bound() || p[5]!=AccountCompany() || p[6]!=AccountServer() ||
+   bool gtc=fields==31;
+   if(p[0]!=(gtc?FileProtocol()+"-gtc":FileProtocol()) || !Bound() || p[5]!=AccountCompany() || p[6]!=AccountServer() ||
       (int)StringToInteger(p[7])!=AccountNumber() || p[8]!=TerminalId) {RejectPreflight(id,hash,generation,"identity mismatch");return;}
    if((long)TimeGMT()>=StringToInteger(p[4])) {RejectPreflight(id,hash,generation,"deadline expired");return;}
    if(!Permitted() || !IsConnected()) {RejectPreflight(id,hash,generation,"terminal trade permission disabled");return;}
@@ -264,7 +277,16 @@ void Execute() {
    int ticket=(int)StringToInteger(p[16]); double lots=StringToDouble(p[12]);
    double price=StringToDouble(p[13]),sl=StringToDouble(p[14]),tp=StringToDouble(p[15]);
    double originalLots=0; datetime expiry=0;
-   if((action=="open")==(fields==29 || fields==30)) {RejectPreflight(id,hash,generation,"ticket identity required");return;}
+   if(gtc) {
+      int requestedType=TypeCode(p[28]);
+      if(p[29]!="0" || p[30]!="GTC" || requestedType<OP_BUYLIMIT || requestedType>OP_SELLSTOP ||
+         (action!="open" && action!="modify") ||
+         (action=="open" && (type!=requestedType || p[27]!="-" || p[16]!="")) ||
+         (action=="modify" && (p[11]!="" || p[12]!="" || p[13]=="" || p[14]!="" || p[15]!="" ||
+                               ticket<=0 || p[27]==""))) {
+         RejectPreflight(id,hash,generation,"invalid GTC pending action");return;
+      }
+   } else if((action=="open")==(fields==29 || fields==30)) {RejectPreflight(id,hash,generation,"ticket identity required");return;}
    if(fields==34 && !OpeningGuard(p,type,bid,ask,deviation)) {
       RejectPreflight(id,hash,generation,"opening conditions changed");return;
    }
@@ -289,6 +311,7 @@ void Execute() {
          RejectPreflight(id,hash,generation,"ticket precondition changed");return;
       }
       type=OrderType(); originalLots=OrderLots(); expiry=OrderExpiration();
+      if(gtc && expiry!=0) {RejectPreflight(id,hash,generation,"GTC expiry changed");return;}
       if(fields==30 && (action!="modify" || type<2 || p[13]=="" || expiry<=0 ||
          StringToInteger(p[29])<=0 || UtcExpirationMillis(expiry)!=StringToInteger(p[29]))) {
          RejectPreflight(id,hash,generation,"pending expiry changed");return;
@@ -297,6 +320,9 @@ void Execute() {
       if(p[14]=="") sl=OrderStopLoss();
       if(p[15]=="") tp=OrderTakeProfit();
       if((action=="cancel" && type<2) || (action=="close" && type>=2)) {RejectPreflight(id,hash,generation,"ticket kind changed");return;}
+   }
+   if(gtc && !GtcPriceReady(s,type,price,spread,point)) {
+      RejectPreflight(id,hash,generation,"GTC target no longer on pending side");return;
    }
    if((action=="open" || action=="close") && (lots<minimum || lots>MarketInfo(s,MODE_MAXLOT) || !StepValid(lots,step))) {
       RejectPreflight(id,hash,generation,"invalid quantity");return;
@@ -354,6 +380,13 @@ void Execute() {
          Result(id,hash,"rejected","final execution guard changed",false);return;
       }
    }
+   if(gtc) {
+      RefreshRates();
+      if(!Permitted() || !IsConnected() || !GtcPriceReady(s,type,price,spread,point) ||
+         (long)TimeGMT()>=StringToInteger(p[4])) {
+         Result(id,hash,"rejected","GTC final execution guard changed",false);return;
+      }
+   }
    if(action=="modify" && type>=2 && p[13]!="") {
       RefreshRates();
       bool upper=type==OP_BUYSTOP || type==OP_SELLLIMIT;
@@ -361,6 +394,7 @@ void Execute() {
       double freeze=MarketInfo(s,MODE_FREEZELEVEL)*point;
       double minimumGap=MathMax(freeze,MarketInfo(s,MODE_STOPLEVEL)*point);
       if(!OrderSelect(ticket,SELECT_BY_TICKET) || OrderType()!=type || OrderCloseTime()!=0 ||
+         (gtc && (OrderExpiration()!=0 || TimeToString(OrderOpenTime(),TIME_DATE|TIME_SECONDS)!=p[27])) ||
          OrderExpiration()!=expiry || (fields==30 && UtcExpirationMillis(expiry)!=StringToInteger(p[29])) || OrderSymbol()!=s || OrderLots()!=originalLots ||
          MathAbs(OrderOpenPrice()-StringToDouble(p[18]))>tick/2 ||
          MathAbs(OrderStopLoss()-StringToDouble(p[19]))>tick/2 ||
@@ -398,6 +432,15 @@ void Execute() {
          if(action=="modify") confirmed=!historical && OrderType()==type &&
             MathAbs(OrderStopLoss()-sl)<tick/2 && MathAbs(OrderTakeProfit()-tp)<tick/2 &&
             (type<2 || MathAbs(OrderOpenPrice()-price)<tick/2);
+         // Activation between OrderSend and the first read must retain the opening UUID.
+         if(action=="open" && type>=OP_BUYLIMIT && !historical && OrderType()<2) {
+            int side=(type==OP_BUYLIMIT || type==OP_BUYSTOP)?OP_BUY:OP_SELL;
+            confirmed=OrderType()==side && OrderSymbol()==s && MathAbs(OrderLots()-lots)<0.00000001 &&
+               StringSubstr(OrderComment(),0,23)=="MW:"+StringSubstr(id,0,20);
+         }
+         if(confirmed && gtc && OrderType()>=OP_BUYLIMIT && OrderExpiration()!=0) {
+            Result(id,hash,"unknown","broker imposed expiry on GTC order",false,SelectedOrder());return;
+         }
          if(confirmed) break;
       }
       Sleep(100);

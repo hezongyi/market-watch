@@ -200,3 +200,13 @@ def test_offline_h4_d1_full_origin_atr_and_recovery(database, monkeypatch):
                 db.get(CompositeAggregateTask, (rev.id, binding.timeframe)).applied_input_revision
                 == bar["input_revision"]
             )
+
+
+def test_aggregate_catchup_yields_to_other_frames(monkeypatch):
+    from alerts.trading import market_compute
+
+    calls = []
+    monkeypatch.setattr(market_compute.composite_aggregates, "aggregate_tick",
+                        lambda *args, **kwargs: not calls.append(args))
+    assert advance("source", "H1", 1) == "aggregate"
+    assert calls == [("source", "H1")] * 16

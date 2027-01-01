@@ -403,3 +403,27 @@ def test_worker_never_reinterprets_pending_state_from_an_older_algorithm(databas
         db.add(FixedIndicatorRun(**values))
     assert jobs.claim("f" * 64) is None
     assert jobs.claim(ident) is not None
+
+
+def test_oms_h1_warmup_reuses_pending_until_closed_input_changes(database, monkeypatch):
+    from alerts.observed_indicators import OBSERVED
+
+    composite, revision, seam = populated(database, monkeypatch)
+    close = (seam // 3600000 + 2) * 3600000
+    add_tail(database, revision, [minute(close, volume="3")], observed_at=close + 60000)
+
+    def request():
+        aggregates(revision, "H1")
+        with database.begin() as db:
+            page = chart_page(db, composite, "H1", now=close + 180000, count=20)
+            run = jobs.request(db, page, {"name": "ATR", "params": {"period": 14}},
+                               stamp=close, input_policy=OBSERVED, nonblocking=True)
+            assert run.status == "pending" and run.target_end == close
+            return run.id
+
+    original = request()
+    add_tail(database, revision, [minute(close + 60000, volume="3")], observed_at=close + 120000)
+    assert request() == original
+    add_tail(database, revision, [minute(seam + 180000, volume="3", close="1.119")],
+             observed_at=close + 180000)
+    assert request() != original

@@ -34,7 +34,7 @@ def usd_tick_value(account, rule, at):
 def reserved_fee(account, order, at):
     """Preserve the approved round-trip cost through pending-to-position conversion."""
     rate = account.snapshot.get("opening_fee_rates", {}).get(order["ticket"])
-    if rate is None:
-        return Decimal(0)
-    native = max(Decimal(rate) * Decimal(order["lots"]), -Decimal(order.get("commission") or 0))
+    from .ticket_terms import minimum
+    floor = minimum(account, order["symbol"])
+    native = max(floor, Decimal(rate or 0) * Decimal(order["lots"]), -Decimal(order.get("commission") or 0))
     return native * usd_rate(account, at) if native else Decimal(0)

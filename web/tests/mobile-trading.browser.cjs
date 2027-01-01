@@ -133,6 +133,7 @@ if (process.env.MOBILE_PLAN_UI_ONLY) {
   spec:{...spec,title:'GBPUSD 值守中断'},supervision:{status:'interrupted',reason:'trading_management',last_checked_at:at-300000,last_evaluated_at:null,next_action:'等待值守进程恢复'}});
  const paused = clean({...plan,id:'paused-fixture',state:'paused_entries',approved_version:1,approved_spec:spec,spec:{...spec,title:'AUDUSD 已暂停'}});
  const ended = clean({...plan,id:'ended-fixture',state:'completed',approved_version:1,approved_spec:spec,spec:{...spec,title:'USDCAD 已完成'},
+  workflow:{group:'ended',phase:'completed',outcome_code:'closed',positions:0,pending:0,in_flight:[],next:[],ended_at:at-3600000},
   timeline:[{id:'event-done',kind:'plan_completed',observed_at:at-3600000,payload:{}}]});
  const protectedPlan = clean({...watching, id:'protect-fixture',
   watch:{filled:true,next:'确认突破柱保护',next_at:at+7200000,protection_status:'sent',protection_sl:'1.09400'},
@@ -854,6 +855,208 @@ const server = http.createServer(async (req, res) => {
   },appearance);
  }
  try {
+  if(process.env.MOBILE_WATCH_R6){
+   const at=Date.now();
+   account.watch_v1=true;
+   account.touch_entry_v1=true;
+   account.entry_editor_v1=true;
+   account.opening_editor_v2=true;
+   account.snapshot.instruments[0].trade_allowed=true;
+   account.trend_pending={current:true,format:13,gtc:{admitted:true,required:12,missing:[]},symbols:{EURUSD:{gtc:{can_submit:true,rolling:true,kinds:['buy_stop','sell_stop']}}}};
+   account.exit_sources={EURUSD:{composite_id:'test',revision_id:'R',mapping_id:'M',calendar:'ny17'}};
+   account.watch_health={worker:at,notifications:'phone_topic_missing',
+     market:{calendar:'limited',states:{EURUSD:{phase:'closed',until:at+60000}}}};
+   for(const symbol of ['AUDUSD','NZDUSD','GBPUSD']){
+     account.snapshot.instruments.push({...account.snapshot.instruments[0],symbol});
+     if(symbol!=='NZDUSD')account.exit_sources[symbol]={...account.exit_sources.EURUSD,revision_id:symbol};
+     account.trend_pending.symbols[symbol]={gtc:{...account.trend_pending.symbols.EURUSD.gtc,rolling:symbol!=='GBPUSD'}};
+   }
+   const orders=['1.06250','1.06240','1.06230'].map((open_price,i)=>({
+     ticket:String(i+1),symbol:'EURUSD',status:'position',order_type:'sell',open_price,
+     lots:i===2?'0.04':'0.03',sl:i?'1.06500':'1.06250',tp:['1.06000','1.05900','1.05800'][i],
+     profit:'1',commission:'-0.1',swap:'0'}));
+   const wf={created_at:Date.UTC(2025,0,1,1,2),group:'watching',positions:3,pending:1,in_flight:[],next:[],as_of:at,phase:'managed',
+     running:true,managing:true,remaining:'0.10',freshness:'fresh',watch_verified_at:at,watch_reliable:true,
+     watch_orders:[...orders,{...orders[0],ticket:'4',status:'pending',order_type:'sell_stop',open_price:'1.06270'}]};
+   const signed={...spec,schema_version:2,entry_policy:{mode:'touch_v1',parts:4},
+     expires_at:null,management_end:'until_flat',steps:[{id:'entry',module:'entry',intent:{...intent,order_type:'sell_stop'}}]};
+   const active={...plan,spec:signed,approved_spec:signed,approved_version:1,state:'active',workflow:wf,
+     broker_review:{...review,orders:wf.watch_orders,quantity_difference:{}},watch_protection:true,
+     managed_positions:orders.map(o=>({position_id:'p'+o.ticket,ticket:o.ticket,manager_plan_id:plan.id,manager_version:1}))};
+   account.plans=[active,{...active,id:'missing',workflow:{...wf,group:'processing',phase:'reconcile',
+     position_conflict:true,watch_orders:[{...orders[0],sl:'0'}]}}];
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   const card=trade.locator('[data-trading-group=watch] .oms-ticket-card');
+   await expect(card).toContainText('2.70 USD');
+   await expect(trade.locator('.watch-health,.watch-issue,.watch-prices')).toHaveCount(0);
+   await expect(trade.locator('.watch-unit')).toContainText('UTC+8');
+   await expect(trade.locator('.watch-dates time')).toHaveText('2025-01-01 09:02');
+   for(const name of ['持仓','挂单','全部']){
+     await trade.locator('.watch-filters').getByRole('button',{name,exact:true}).click();
+     await expect(card).toHaveCount(1);
+     await expect(trade.locator('[data-trading-group=attention]')).toContainText('缺止损');
+   }
+   for(const width of [320,375,390,412])for(const scheme of ['light','dark'])for(const percent of [100,150]){
+     await page.setViewportSize({width,height:700});
+     await page.emulateMedia({colorScheme:scheme});
+     await page.evaluate(p=>document.documentElement.style.fontSize=p+'%',percent);
+     assert.ok(await card.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+     await page.screenshot({path:path.join(out,'watch-'+width+'-'+scheme+'-'+percent+'.png')});
+   }
+   assert.deepEqual(errors,[]);
+   await page.evaluate(()=>document.documentElement.style.fontSize='100%');
+   await trade.getByRole('button',{name:'新建交易计划',exact:true}).click();
+   await expect(dialog().getByText('从模板创建')).toHaveCount(0);
+   await dialog().getByRole('button',{name:/^新建计划/}).click();
+   const form=page.locator('.plan-entry-page');
+   await expect(form.locator('.plan-editor-module')).toHaveCount(4);
+   await expect(form.locator('[data-module=add]')).toContainText('暂不开放');
+   await expect(form.locator('[data-module=add] button')).toHaveCount(0);
+   await form.locator('[data-module=entry] .plan-editor-trigger').click();
+   await expect(form.locator('.watch-frames button')).toHaveText(['H1','H4','D1']);
+   await form.locator('.watch-frames').getByText('H4',{exact:true}).click();
+   await expect(form.locator('.watch-frames [aria-pressed=true]')).toHaveText('H4');
+   await expect(form.locator('#plan-lots')).toHaveValue('');
+   await expect(form.locator('#plan-sl')).toHaveValue('');
+   await expect(form.locator('#plan-loss')).toHaveValue('');
+   await expect(form.locator('#plan-risk')).toHaveValue('');
+   await form.locator('summary').filter({hasText:'执行限制'}).click();
+   await expect(form.locator('#plan-deviation')).toBeVisible();
+   await expect(form.locator('.entry-modes')).toHaveCount(0);
+   await page.screenshot({path:path.join(out,'watch-create.png')});
+   await form.locator('#plan-symbol').click();
+   await expect(page.getByRole('option',{name:'AUDUSD',exact:true})).toBeVisible();
+   for(const name of ['NZDUSD','GBPUSD'])await expect(page.getByRole('option',{name,exact:true})).toHaveCount(0);
+   await page.getByRole('option',{name:'AUDUSD',exact:true}).click();
+   assert.deepEqual(errors,[]);
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+   await expect(dialog().locator('.watch-pending .oms-ticket-block')).toHaveCount(2);
+   await page.screenshot({path:path.join(out,'watch-partial.png')});
+   await dialog().getByRole('button',{name:'查看挂单',exact:true}).click();
+   await expect(dialog().locator('.plan-broker-orders')).toBeVisible();
+   await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
+   await dialog().getByRole('button',{name:'调整计划',exact:true}).click();
+   const edit=page.locator('.plan-amend');
+   await expect(edit).toContainText('不含余挂 #4');
+   await edit.getByLabel('保本触发价').fill('1.06100');
+   await edit.getByLabel('固定止盈价').fill('1.05800');
+   await expect(edit).not.toContainText('多少 R');
+   await expect(edit).not.toContainText('管理几小时');
+   await page.screenshot({path:path.join(out,'watch-adjust.png')});
+   assert.deepEqual(errors,[]);
+   for(const pending of [false,true]){
+     const rows=pending?wf.watch_orders.slice(3):orders;
+     active.workflow={...wf,phase:pending?'pending':'fixed_stop',positions:pending?0:3,
+       pending:pending?1:0,watch_orders:rows,watch_verified_at:Date.now()};
+     active.broker_review.orders=rows;
+     active.managed_positions=pending?[]:active.managed_positions;
+     account.plans=[active];
+     await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+     await trade.getByRole('tab',{name:'计划',exact:true}).click();
+     await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+     if(pending){
+       await expect(dialog().getByRole('button',{name:'查看挂单',exact:true})).toBeVisible();
+     }else{
+       for(const value of ['1.06239','1.06425','1.05890'])
+         await expect(dialog().locator('.watch-hero .watch-prices')).toContainText(value);
+       await expect(dialog().locator('.watch-hero')).toContainText('止损均价 1.06425');
+       await expect(dialog().locator('.watch-hero')).not.toContainText('等待挂单成交');
+       await expect(dialog().getByRole('button',{name:'查看持仓 · 3'})).toBeVisible();
+       await expect(dialog().locator('.oms-overview .rule')).toHaveCount(3);
+     }
+     await page.screenshot({path:path.join(out,pending?'watch-pending.png':'watch-held.png')});
+   }
+   assert.deepEqual(errors,[]);
+   for(const [phase,expected] of [['halted','券商限制待核对'],['waiting','等待报价'],['expected','行情异常'],['closed','市场休市']]){
+     account.watch_health.market.states.EURUSD={phase};
+     account.watch_health.worker=Date.now();
+     if(phase!=='halted')delete account.snapshot.quotes.EURUSD;
+     await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+     await trade.getByRole('tab',{name:'计划',exact:true}).click();
+     await expect(trade.locator('.trading-plan-row').first()).toBeVisible();
+     if(phase==='halted'||phase==='expected')await expect(trade.locator('.watch-issue').first()).toContainText(expected);
+     else await expect(trade.locator('.watch-issue')).toHaveCount(0);
+   }
+   assert.deepEqual(errors,[]);
+   // A slow read must not replace management labels or duplicate a shared warning.
+   account.observed_at=account.snapshot.captured_at=Date.now();
+   active.workflow={...wf,phase:'fixed_stop',pending:0,watch_orders:orders,watch_verified_at:Date.now()};
+   account.watch_health.market.states.EURUSD={phase:'open'};
+   account.snapshot.quotes.EURUSD={bid:'1.06100',ask:'1.06110',observed_at:Date.now()};
+   account.watch_health.worker=Date.now();
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   const watchRow=trade.locator('[data-trading-group=watch] .trading-plan-row');
+   await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
+   const height=await watchRow.evaluate(e=>e.offsetHeight);
+   let release;
+   const delayed=new Promise(resolve=>{release=resolve});
+   const readPath=projected?'**/api/trading/state*':'**/api/trading/accounts';
+   await page.route(readPath,async route=>{await delayed;await route.continue()});
+   try {
+     await page.waitForTimeout(16000);
+     await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
+     await expect(trade.getByText(/快照更新延迟/)).toHaveCount(0);
+     await expect(trade.getByText(/快照更新延迟/)).toHaveCount(1,{timeout:12000});
+     await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
+     assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
+     await expect(watchRow.locator('.watch-time,.plan-detail')).toHaveCount(0);
+     account.observed_at=account.snapshot.captured_at=active.workflow.watch_verified_at=Date.now();
+     account.snapshot.broker_online=false;
+   } finally { release(); }
+   await expect(trade.getByText(/桥接离线/).first()).toBeVisible({timeout:15000});
+   account.snapshot.broker_online=true;
+   account.watch_health.worker=Date.now();
+   active.workflow.watch_verified_at=Date.now();
+   account.snapshot.quotes.EURUSD.observed_at=Date.now();
+   account.watch_health.worker=Date.now();
+   await expect(trade.getByText(/桥接离线/)).toHaveCount(0,{timeout:15000});
+   await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
+   assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
+   assert.deepEqual(errors,[]);
+   account.plans=[{...active,state:'completed',workflow:{...wf,group:'ended',phase:'completed',
+     outcome_code:'closed',ended_at:Date.UTC(2026,1,3,2,0),positions:0,pending:0,watch_orders:[],running:false,managing:false}}];
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await expect(trade.locator('.watch-unit')).toContainText('UTC+8');
+   await expect(trade.locator('.watch-result')).toContainText('平仓 0.15 手 · 3 笔');
+   await expect(trade.locator('.watch-dates time')).toHaveText(['2025-01-01 09:02','2026-02-03 10:00']);
+   await page.setViewportSize({width:320,height:700});
+   await page.evaluate(()=>document.documentElement.style.fontSize='150%');
+   assert.ok(await trade.locator('.watch-dates').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+   assert.deepEqual(errors,[]);
+   console.log('R6 watch route passed');
+   return;
+  }
+  if(process.env.MOBILE_PLAN_GROUPS){
+   dual=true;
+   const at=Date.now();
+   const wf={group:'processing',positions:0,pending:0,in_flight:[],next:[],as_of:at,freshness:'fresh'};
+   const row=(id,state,phase,extra={})=>({...plan,id,state,approved_version:1,approved_spec:spec,
+     broker_review:{...review,quantity_difference:{},orders:[]},workflow:{...wf,phase,...extra}});
+   account.plans=[
+     row('missed','expired','expired',{outcome_code:'unfilled'}),
+     row('unverified','completed','completed'),
+     row('interrupted','active','gap_review',{watch_gap:{id:'gap',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
+     row('observing','active','observing',{group:'watching'}),
+     row('blip','active','unstable',{group:'watching'}),
+     row('retry','active','recovering',{group:'watching'}),
+     row('managed-pause','paused_entries','paused_managed',{group:'watching',managing:true,positions:1}),
+     row('closed','completed','completed',{group:'ended',outcome_code:'closed',ended_at:at}),
+     row('handed','transferred','transferred',{group:'ended',outcome_code:'transferred',ended_at:at})];
+   account.page={counts:{processing:3,watching:4,ended:2},plans_total:9,snapshot:'groups',group_cursors:{}};
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await expect(trade.locator('.trading-plan-row .plan-status')).toHaveText(['到期未成交','结局待核对','中断待核对','等待入场','连接波动','正在恢复','管理持仓','已平仓','已转交']);
+   await expect(trade.getByRole('heading',{name:/需要处理/})).toContainText('3');
+   await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('2');
+   await expect(trade.getByRole('heading',{name:/正在值守/})).toContainText('4');
+   await expect(trade.locator('.plan-status').filter({hasText:'正在恢复'})).toHaveAttribute('data-tone','blocked');
+   return;
+  }
   if(process.env.MOBILE_PLAN_STATUS){
    dual=true;
    const workflow={group:'watching',phase:'managed',managing:true,running:true,active_version:1,reason_code:'QUOTE_STALE',
@@ -1007,18 +1210,20 @@ const server = http.createServer(async (req, res) => {
    await refreshAccountRead();
    await expect(trade.locator('.trading-assets')).toHaveAttribute('data-stale','true');
    const lamp = trade.locator('.trading-account-trigger .trading-connection-lamp');
-   const checkAnimation = (state, reduced = false) => expect.poll(() => lamp.evaluate(el => {
-    const glow = getComputedStyle(el, '::after');
-    const animation = el.getAnimations({subtree:true}).find(item => item.animationName === glow.animationName);
-    const frames = animation?.effect.getKeyframes();
-    return {state:el.dataset.state, animation:glow.animationName, duration:glow.animationDuration,
-     transform:glow.transform, opacity:frames?.map(frame=>Number(frame.opacity)),
-     fixedGlow:frames?.every(frame=>Object.keys(frame).every(key=>['offset','easing','composite','computedOffset','opacity'].includes(key)))};
-   })).toEqual({state, animation:reduced ? 'none' : 'trading-connection-breath', duration:reduced ? '0s' : '8s',
-    transform:'none', opacity:reduced ? undefined : [.08,.28,.08], fixedGlow:reduced ? undefined : true});
+   const checkAnimation = (state, reduced = false, target = lamp) => {
+    const active = !reduced && ['connected','connecting'].includes(state);
+    return expect.poll(() => target.evaluate(el => {
+     const glow = getComputedStyle(el, '::after');
+     const frames = el.getAnimations({subtree:true}).find(item => item.animationName === glow.animationName)?.effect.getKeyframes();
+     return {state:el.dataset.state, animation:glow.animationName, duration:glow.animationDuration,
+      width:getComputedStyle(el).width, frames:frames?.map(frame=>[Number(frame.opacity),frame.transform])};
+    })).toEqual({state, animation:active ? 'trading-connection-breath' : 'none',
+     duration:active ? (state==='connected' ? '2.8s' : '4s') : '0s', width:'10px',
+     frames:active ? [[.15,'scale(0.6)'],[.55,'scale(1)'],[.15,'scale(0.6)']] : undefined});
+   };
    const shotGlow = async () => {
     const state = await lamp.getAttribute('data-state');
-    for (const [name,time] of [['low',0],['high',4000]]) {
+    for (const [name,time] of [['low',0],['high',1400]]) {
      await lamp.evaluate((el, ms) => {
       const breathing = el.getAnimations({subtree:true}).find(animation=>animation.animationName === 'trading-connection-breath');
       breathing.pause();
@@ -1030,13 +1235,12 @@ const server = http.createServer(async (req, res) => {
     await lamp.evaluate(el => el.getAnimations({subtree:true})
      .find(animation=>animation.animationName === 'trading-connection-breath').play());
    };
-   await checkAnimation('issue');
-   await shotGlow();
+   await checkAnimation('disconnected');
    await page.emulateMedia({reducedMotion:'reduce'});
-   await checkAnimation('issue',true);
-   await shot('header-issue-reduced');
+   await checkAnimation('disconnected',true);
+   await shot('header-disconnected-reduced');
    await page.emulateMedia({reducedMotion:'no-preference'});
-   await shot('header-issue');
+   await shot('header-disconnected');
    assert(await trade.locator('.trading-assets .equity-primary strong').evaluate(el=>{
     const sample=document.createElement('span');sample.style.color='var(--muted)';el.closest('.mobile-app').append(sample);
     const muted=getComputedStyle(sample).color;sample.remove();return getComputedStyle(el).color===muted;
@@ -1071,7 +1275,6 @@ const server = http.createServer(async (req, res) => {
    await checkAnimation('waiting',true);
    await page.emulateMedia({reducedMotion:'no-preference'});
    await close();
-   await shotGlow();
    await shot('header-waiting');
    await expect(trade.getByRole('alert')).toHaveCount(0);
    await page.unroute('**'+accountsPath);
@@ -1154,6 +1357,7 @@ const server = http.createServer(async (req, res) => {
    live.snapshot.broker_online=true;
    await refreshAccountRead();
    await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 连接中');
+   await checkAnimation('connecting',false,connectivity('实盘'));
    await refreshAccountRead();
    await expect(connectivity('实盘')).toHaveAttribute('aria-label','MT4 已连接');
    connectionCaptureOverride.set(live.id,Date.now()-31_000);

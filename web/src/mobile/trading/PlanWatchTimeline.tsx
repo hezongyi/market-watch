@@ -6,6 +6,7 @@ import { ruleAction, ruleCondition, ruleQuery, waitingRules } from "./PlanOvervi
 import { actions, eventLabels, phases, type Command, type Plan, type RuleFact, type Step, type TradingEvent } from "./trading";
 
 const controls: Record<string, string> = {
+  review_gap: "已核对值守中断记录",
   activate: "已启用值守", pause_entries: "入场已暂停", stop_management: "管理已停止",
 };
 
@@ -39,6 +40,8 @@ function waitingGuardSnapshot(plan: Plan, cmd: Command) {
 }
 
 function eventLabel(event: TradingEvent, plan: Plan) {
+  if (event.kind === "workflow_issue" && typeof event.payload.reason==="string" && incidentLabels[event.payload.reason])
+    return incidentLabels[event.payload.reason];
   if (event.kind === "scale_updated") return scaleLabel(event) || "加仓状态更新";
   const control = event.kind === "plan_control" && controls[String(event.payload?.control)];
   const command = event.command_id && plan.commands.find(c => c.id === event.command_id);
@@ -48,7 +51,12 @@ function eventLabel(event: TradingEvent, plan: Plan) {
   return (control || eventLabels[event.kind] || event.kind) + (action ? " · " + action : "");
 }
 
+const verifiedEvents=new Set(["touch_placed","touch_filled","break_even","take_profit"]);
 const incidentLabels:Record<string,string>={
+  touch_placed:"首仓挂单已核实", touch_filled:"首仓全部成交", touch_partial:"入场部分成交",
+  touch_late_fill:"余单已成交",touch_remainder:"持仓已平，仍有挂单",touch_recovered:"值守已恢复",
+  break_even:"保本止损已核实",take_profit:"止盈修改已核实",
+  attention:"计划需要处理",gap_review:"中断记录待核对",
   unknown:"交易结果待核对", offline:"值守连接中断", missing_sl:"持仓缺少止损",
   coverage:"实时分钟观测中断", expiring:"持仓管理将在 24 小时内到期",
   expired:"管理已到期，仍有持仓，请核对券商止损并决定是否续管",
@@ -179,6 +187,7 @@ function decision(e:TradingEvent, plan:Plan, detail=false){
   if(typeof p.ticket==="string") facts.push("#"+p.ticket);
   if(typeof p.reason==="string"){
     const incident=e.kind==="workflow_issue" || e.kind==="workflow_recovered";
+    if(incident && typeof p.message==="string") facts.push(p.message);
     const label=incident ? incidentLabels[p.reason] : reasons[p.reason];
     facts.push(e.kind==="workflow_recovered" ? "已解除此前提醒 · "+(label??p.reason) : label??p.reason);
   }
@@ -299,7 +308,7 @@ export default function PlanWatchTimeline({ plan, openEvent, openRule, openRules
         </button>
       </li>)}
       {events.map(event => {
-        const warning = event.kind==="workflow_issue" || warnings.has(event.kind) || (event.kind === "scale_updated" &&
+        const warning = (event.kind==="workflow_issue" && !verifiedEvents.has(String(event.payload.reason))) || warnings.has(event.kind) || (event.kind === "scale_updated" &&
           (event.payload.status === "needs_review" || ["PARTIAL_FILL", "FILL_REVIEW", "REJECTED", "COVERAGE_UNKNOWN"].includes(String(event.payload.reason))));
         const Icon = warning ? CircleAlert : CircleCheck;
         const facts = decision(event, plan);

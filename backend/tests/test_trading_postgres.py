@@ -1062,7 +1062,7 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snap
 
         with factory.begin() as db:
             acct = service.account(db, aid)
-            assert exposure(acct, set(), now_ms())[0] == 6  # 86 - 6 = 80 USD available
+            assert exposure(acct, set(), now_ms())[0] == 10  # Two $3 stop risks plus two $2 commission reserves
             frame = bridge.dispatch(db, acct, 1)
         assert frame["payload"]["order_type"] == "sell_stop"
         receipt = s.Receipt.model_validate(terminal.execute(frame))
@@ -1088,7 +1088,7 @@ def test_scale_workers_share_one_opportunity(pg,tmp_path,monkeypatch,groups,snap
             acct = service.account(db, aid)
             quote(acct, "1.09700")
             management.tick(db, acct)
-            assert exposure(acct, set(), now_ms())[0] == 58  # one 52 USD pending order
+            assert exposure(acct, set(), now_ms())[0] == 62  # $10 existing plus one $52 pending order
             assert "GROUP_RISK_LIMIT" in reasons, reasons
             assert len(list(db.scalars(select(m.Command)))) == 1
     terminal.close()
@@ -1312,3 +1312,41 @@ def test_candle_reprice_fenced_across_workers_and_rollback(pg, monkeypatch):
         assert old.state == "expired" and old.payload["lots"] == "0.03"
         assert db.scalar(select(func.count()).select_from(m.Command)) == 2
         assert bridge.dispatch(db, service.account(db, aid), 1) is None
+
+
+def test_mt4_locks_account_live_rows_before_first_publication(pg, monkeypatch):
+    from alerts import mt4_continuation as mt
+    from alerts.market_datasets import register_dataset
+    from alerts.storage import LiveState
+    from sqlalchemy.exc import OperationalError
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    keys = []
+    with factory.begin() as db:
+        for name, symbol in (("a", "EURUSD"), ("a", "XAUUSD"), ("b", "EURUSD")):
+            binding = dict(environment="demo", broker="Dukascopy", server=name)
+            if not db.get(m.Account, name):
+                db.add(m.Account(id=name, identity=binding, token_hash=name, snapshot={}))
+            identity = mt.identity_for(name, binding, symbol)
+            register_dataset(db, identity, logical_symbol=symbol, label=symbol, calendar="utc0",
+                             precision=5, volume_kind="unavailable", volume_unit=None)
+            db.add(LiveState(dataset_id=identity.key))
+            keys.append(identity.key)
+            db.flush()
+
+    seen = []
+
+    def publish(db, account_id, binding, snap, generation, sequence, state, identity, stamp):
+        seen.append(identity.key)
+        for key in keys[:2]:
+            with pytest.raises(OperationalError) as exc, factory.begin() as other:
+                other.get(LiveState, key, with_for_update={"nowait": True})
+            assert exc.value.orig.sqlstate == "55P03"
+        with factory.begin() as other:
+            assert other.get(LiveState, keys[2], with_for_update={"nowait": True})
+
+    monkeypatch.setattr(mt, "publish", publish)
+    with factory.begin() as db:
+        mt.publish_all(db, "a")
+    assert sorted(seen) == sorted(keys[:2])

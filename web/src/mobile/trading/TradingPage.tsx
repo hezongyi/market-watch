@@ -1,3 +1,4 @@
+import {WatchWarnings} from "./WatchCard";
 import {PlanHelpButton} from "./PlanStatusHelp";
 import {verifyChartIntent,type ChartPreset} from "./chartDraft";
 import {TicketChart} from "./OrderChart";
@@ -237,14 +238,54 @@ export default function TradingPage({ online, target, session, openChart }: { on
     if (!online || chartVisible || directAccountId) { setPulling(false); return; }
     let stopped = false, timer: ReturnType<typeof setTimeout>, activeController: AbortController | undefined;
     const pollInterval = 12_000;
+    let nextDelay = pollInterval;
+    let failures = 0;
+    let statusTimer: ReturnType<typeof setTimeout>, statusController: AbortController | undefined;
+    function stopStatus() {
+      clearTimeout(statusTimer);
+      statusController?.abort();
+      statusController = undefined;
+    }
+    function sampleStatus(items: Account[]) {
+      const sampledAt = Date.now();
+      setConnectionSamples(previous => Object.fromEntries(items
+        .filter(item => item.identity.environment !== "archived")
+        .map(item => [item.id, advanceConnectionSample(previous[item.id], item.snapshot, sampledAt, item.observed_at)])));
+    }
+    // Keep the two-snapshot connection check independent of slow order/plan reads.
+    function scheduleStatus() {
+      if (stopped || document.hidden) return;
+      statusTimer = setTimeout(async () => {
+        if (stopped || document.hidden) return;
+        const controller = new AbortController();
+        statusController = controller;
+        const timeout = setTimeout(() => controller.abort(), 5000);
+        try {
+          const { items } = await trading.summary(controller.signal);
+          if (!stopped && !controller.signal.aborted) sampleStatus(items);
+        } catch (error) {
+          if (!stopped && !controller.signal.aborted && [401, 403].includes((error as {status?: number}).status ?? 0)) {
+            setConnectionSamples({});
+            setRefresh(value => value + 1);
+            return;
+          }
+          // The connection clock expires old samples during transient failures.
+        } finally {
+          clearTimeout(timeout);
+          if (statusController === controller) scheduleStatus();
+        }
+      }, 3000);
+    }
     function schedule() {
       clearTimeout(timer);
-      if (!stopped && !document.hidden) timer = setTimeout(() => void load(), pollInterval);
+      if (!stopped && !document.hidden) timer = setTimeout(() => void load(), nextDelay);
     }
     async function load() {
       if (stopped || document.hidden || activeController) return;
       const controller = new AbortController();
+      const started = Date.now();
       activeController = controller;
+      stopStatus();
       try {
         let legacy = false;
         const result = await trading.summary(controller.signal).catch(e => {
@@ -252,6 +293,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
           legacy = true;
           return trading.accounts(controller.signal);
         });
+        if (stopped || controller.signal.aborted) return;
+        sampleStatus(result.items);
+        if (!legacy) scheduleStatus();
         const preference = !stopped && !preferredAccount.current && result.items.length && session.profile
           ? await readSnapshot<string>(session.profile, accountPreference).catch(() => undefined)
           : undefined;
@@ -266,15 +310,11 @@ export default function TradingPage({ online, target, session, openChart }: { on
           const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
           selectAccount(fallback?.id ?? "", true);
         }
-        if (!legacy) setAccounts(current => result.items.map(summary => {
+        if (!legacy && tab !== "plans") setAccounts(current => result.items.map(summary => {
           const prior = current.find(a => a.id === summary.id);
           return prior ? { ...prior, ...summary, plans: prior.plans,
             snapshot: { ...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders } } : summary;
         }));
-        const sampledAt = Date.now();
-        setConnectionSamples(previous => Object.fromEntries(result.items
-          .filter(item => item.identity.environment !== "archived")
-          .map(item => [item.id, advanceConnectionSample(previous[item.id], item.snapshot, sampledAt, item.observed_at)])));
         const id = routeAccount ?? activeAccount.current;
         let detail = result.items.find(a => a.id === id);
         if (!legacy && id && id !== ARCHIVE_ALL_ID && (!routeAccount || sheetOpen || needsPlanOrders)) {
@@ -342,31 +382,45 @@ export default function TradingPage({ online, target, session, openChart }: { on
         result.items.forEach(a => session.rememberEquity(a));
         session.rememberAccounts(result.items); session.readAt = Date.now();
         setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true);
+        // Leave time for the next state read before the 15s verification deadline.
+        // Cap at eight plan reads/minute even when the broker snapshot is old.
+        failures = 0;
+        nextDelay = pollInterval;
+        if (tab === "plans" && detail?.watch_v1 && !routeAccount && !sheetOpen) {
+          const now = Date.now();
+          const age = now - (detail.snapshot.captured_at ?? 0);
+          if (age >= 0 && age < 15_000)
+            nextDelay = Math.max(7500 - (now - started), 4000, 10_000 - age);
+        }
         clearTradingReadFailure("account snapshot");
       } catch (e) {
         if (stopped || controller.signal.aborted) return;
         if ([401, 403].includes((e as {status?: number}).status ?? 0)) {
+          stopStatus();
           setConnectionSamples({});
           session.denyAccounts(); session.histories.clear(); session.events.clear(); session.planDetails.clear();
           setAccounts([]); setVerifiedOrderAccount(undefined); setVerifiedRead(false); setSheetOpen(false);
         }
         if(pendingIntent.current){pendingIntent.current=undefined;rejectIntent("账户读取失败，请返回图表重新选择")}
+        if (tab === "plans") nextDelay = Math.min(60_000, pollInterval * 2 ** Math.min(failures++, 3));
         logTradingReadFailure("account snapshot", e);
       }
       finally {
-        if (activeController === controller) activeController = undefined;
-        if (!stopped) { setPulling(false); schedule(); }
+        if (activeController === controller) {
+          activeController = undefined;
+          if (!stopped) { setPulling(false); schedule(); }
+        }
       }
     }
     function visibilityChanged() {
       clearTimeout(timer);
-      if (document.hidden) activeController?.abort();
+      if (document.hidden) { stopStatus(); activeController?.abort(); activeController = undefined; }
       else void load();
     }
     document.addEventListener("visibilitychange", visibilityChanged);
     void load();
     return () => {
-      stopped = true; clearTimeout(timer); activeController?.abort();
+      stopped = true; clearTimeout(timer); stopStatus(); activeController?.abort();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [online, refresh, chartVisible, session, tab, accountId, accountsOpen, sheetOpen, directAccountId, routeAccount, needsPlanOrders]);
@@ -532,7 +586,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     {!online && tab !== "overview" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
     {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : ""}</p> : <>
-        {(tab==="overview"||tab==="orders") && account.unknown_commands?.map(c=>
+        {(tab==="overview"||tab==="orders"||tab==="plans") && account.unknown_commands?.map(c=>
           <Button key={c.id} variant="outline" onClick={()=>pushPlan(c.plan_id,"event",new URLSearchParams({command:c.id}))}>
             {c.symbol} · 交易结果待核对 · {c.id.slice(-8)}
           </Button>)}
@@ -541,9 +595,10 @@ export default function TradingPage({ online, target, session, openChart }: { on
           <TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={stale} active={!route && tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
         </TabsContent>
         <TabsContent value="plans">
+          {account.watch_v1&&<WatchWarnings account={account}/>}
           {!account.plans.length && (account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
             <div className="empty trading-plan-empty" role="status"><CircleCheck size={28} aria-hidden="true" /><h3>暂无交易计划</h3></div>)}
-          {!!account.plans.length && <TradingPlanList plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
+          {!!account.plans.length && <TradingPlanList key={account.id} refresh={refresh} online={online} account={account} stale={stale} plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
             cursors={account.page?.group_cursors} counts={account.page?.counts} countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
             open={plan => pushPlan(plan.id, "main", undefined, plan)} />}
           {account.page?.cursor && <div ref={pageEnd} aria-hidden="true" />}
@@ -706,12 +761,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }}>
       <div className="trading-entry-section">
         <EntryGroup>
-          <EntryRow icon={Plus} title="新建计划" hint="按需设置入场、保护、加仓和平仓"
+          <EntryRow icon={Plus} title="新建计划" hint={account?.watch_v1?"趋势线触价挂单，可设置保本和止盈":"按需设置入场、保护、加仓和平仓"}
             onClick={() => {pendingCreate.current="new"; setCreateMenu(false);}} />
           <EntryRow icon={Layers} title="已有持仓" hint="选择未托管持仓，交给新计划或已有计划"
             onClick={() => {pendingCreate.current="holding"; setCreateMenu(false);}} />
-          <EntryRow icon={LayoutTemplate} title="从模板创建" hint="选择整份计划，再调整参数"
-            onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}} />
+          {!account?.watch_v1&&<EntryRow icon={LayoutTemplate} title="从模板创建" hint="选择整份计划，再调整参数"
+            onClick={() => {pendingCreate.current="template"; setCreateMenu(false);}} />}
         </EntryGroup>
       </div>
     </MobileSheet>

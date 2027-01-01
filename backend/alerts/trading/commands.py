@@ -75,7 +75,8 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         from .positions import require_unclaimed
         require_unclaimed(db,acct,payload["ticket"],plan.id)
     payload = upgrade_target(db,acct,plan,payload)
-    check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)
+    from .touch import available_limit
+    check_intent(acct, payload, at, risk_limit=available_limit(db,acct,plan,payload,spec.max_account_risk_usd))
     if spec.schema_version == 2 and step.module == "entry":
         from .initial import check_entry_risk
         check_entry_risk(acct, spec, step, payload, at)
@@ -100,7 +101,8 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         require_runtime(db, spec.model_dump(), acct.id)
     if payload["action"] == "open":
         rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == step.intent.symbol)
-        check_exit_sizes(spec, step.id, Decimal(payload["lots"]), rule)
+        if not evidence.get("touch_part"):
+            check_exit_sizes(spec, step.id, Decimal(payload["lots"]), rule)
     cmd = m.Command(id=uid(), account_id=acct.id, request_id=request_id,
                     plan_id=plan.id, version=plan.approved_version, step_id=command_step,
                     intent_hash=intent_hash, payload=payload, state="accepted",

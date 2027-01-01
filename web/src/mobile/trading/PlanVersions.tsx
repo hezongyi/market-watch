@@ -61,7 +61,7 @@ export default function PlanVersions({plan, waiting, expired, unbound, eventDeta
     return <details key={version}>
       <summary>
         <Icon size={19}/>
-        <span><b>v{version}</b> · {latest ? status : "当前批准的规则"}
+        <span><b>v{version}</b> · {latest ? status : version===approved?"当前批准的规则":"历史批准内容"}
           <small>{hint}</small></span>
         <ChevronRight size={16}/>
       </summary>
@@ -81,8 +81,9 @@ export default function PlanVersions({plan, waiting, expired, unbound, eventDeta
       <div className="version-card">
         {revision(plan.version,plan.spec,true)}
         {pending && approved != null && plan.approved_spec && revision(approved,plan.approved_spec,false)}
+        {plan.past_approvals?.map(r=>revision(r.version,r.spec,false))}
         {previousVersions(plan).map(([version,event])=>
-          <button key={version} type="button" onClick={()=>eventDetail(event.id)}>
+          <button key={"event-"+version} type="button" onClick={()=>eventDetail(event.id)}>
             <History size={19}/><span><b>v{version}</b> · {event.kind==="plan_saved"?"保存计划":event.kind==="plan_approved"?"批准计划":"应用修改"}
               <small>{displayTime(event.observed_at,true)}</small></span><ChevronRight size={16}/>
           </button>)}

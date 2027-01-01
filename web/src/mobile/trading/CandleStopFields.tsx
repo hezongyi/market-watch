@@ -29,9 +29,10 @@ export function stopText(p: CandleStop, buy: boolean) {
 }
 
 type Evidence = {
+  estimated_at?: number;
   historical?: boolean;
   trend?:{price:string};
-  budget?: {available?:string;limiting_factor?:string;lots:string; worst_risk:string; fee_usd?:string};
+  budget?: {fee_basis?:string;available?:string;limiting_factor?:string;lots:string; worst_risk:string; fee_usd?:string};
   budget_error?: string;
   sl?: string;
   start?: number;

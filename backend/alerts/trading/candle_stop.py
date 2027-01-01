@@ -446,7 +446,8 @@ def preview_budget(acct, q, evidence, at):
                     sizing="risk_budget_usd_v1" if params.dynamic else "fixed_lots_v1")
     step = SimpleNamespace(id="entry", module="entry", intent=intent, condition=SimpleNamespace(signal=rolling),
                            initial_stop_v1=None if params.legacy_capture_sample else q.initial_stop_v1)
-    spec = SimpleNamespace(steps=[], opening_policy=None, group_budget_usd=params.group_budget_usd,
+    spec = SimpleNamespace(steps=[step], opening_policy=None, group_budget_usd=params.group_budget_usd,
+                           touch=bool(params.parts), entry_policy=SimpleNamespace(parts=params.parts),
                            max_account_risk_usd=params.max_account_risk_usd)
     try:
         rule = contract(acct, intent)

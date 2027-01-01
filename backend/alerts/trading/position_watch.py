@@ -157,8 +157,20 @@ def next_action(plan, spec, state, commands, conditions):
         return {"next": "核对券商订单和保护"}
     if state.get("waiting_for"):
         return {"next": "等待恢复后重新核对"}
-    cutoff = spec.get("entry_deadline") or spec["expires_at"]
     first = spec.get("steps", [None])[0]
+    if (spec.get("entry_policy") or {}).get("mode") == "touch_v1":
+        touch = state.get("touch") or {}
+        if touch.get("triggered") or state.get("filled"):
+            return {"next": "核对已成交持仓、止损和券商余单"}
+        if plan.state == "paused_entries":
+            return {"next": "已暂停入场，核对券商挂单"}
+        if state.get("reason") == "ENTRY_LEVEL_PASSED":
+            return {"next": "等待价格回到可挂单侧"}
+        if state.get("ticket") or any(((c.result or {}).get("order") or {}).get("status") == "pending"
+                                      for c in commands if c.version == plan.approved_version and c.state == "succeeded"):
+            return {"next": "核对长期挂单，等待券商触价成交"}
+        return {"next": "等待有效目标及合法挂单条件"}
+    cutoff = spec.get("entry_deadline") or spec["expires_at"]
     signal = (first.get("condition") or {}).get("signal") if first else None
     if signal and signal.get("trend_pending_v1") and not state.get("anchor"):
         if state.get("cancelling"):

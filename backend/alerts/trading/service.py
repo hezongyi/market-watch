@@ -102,11 +102,33 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
                   "broker_action_blocked": "计划的券商操作受阻，请核对持仓或挂单"}
         plan_row = db.get(m.Plan, plan_id) if plan_id else None
         revision = db.get(m.Revision, (plan_id, plan_row.approved_version)) if plan_row and plan_row.approved_version else None
+        from .watch_policy import is_protection_version
+        protection = bool(plan_row and is_protection_version(db, plan_row))
+        if protection and kind == "command_succeeded" and command_id:
+            command = db.get(m.Command, command_id)
+            if command and command.payload.get("action") == "modify" and not command.payload.get("price"):
+                return
+        if revision and revision.spec.get("entry_policy") and kind in {"command_succeeded", "broker_entry_filled"}:
+            from .entry_preparation import prepared
+            grant = prepared(db, plan_row)
+            if grant and grant.value.get("watch_v1"):
+                # Keep every underlying event. Group success messages after reconciliation.
+                command = db.get(m.Command, command_id) if command_id else None
+                if kind == "broker_entry_filled" or (command and (
+                        command.payload.get("action") == "open" or
+                        (command.payload.get("action") == "modify" and command.payload.get("price")))):
+                    return
+                if command and command.payload.get("action") == "modify":
+                    return
         if kind == "command_succeeded" and revision and any(
                 s["condition"].get("capture") for s in revision.spec["steps"] if s.get("condition")):
             command = db.get(m.Command, command_id)
             if command and command.payload.get("order_type") != "sell":
                 return
+        if kind == "management_blocked" and revision and (revision.spec.get("entry_policy") or protection) and plan_row.state == "active":
+            labels[kind] = "模拟计划规则受阻，其他值守继续"
+        if kind == "broker_action_blocked" and payload.get("action") == "withdraw_pending":
+            labels[kind] = "已核实风险超限，正在撤销首仓挂单，请核对结果"
         if kind == "management_blocked" and plan_row and plan_row.state == "paused_entries":
             labels[kind] = "模拟计划已暂停入场，请核对依据"
         note = Notification(id=ident, kind="trading", signal_id=None, status="pending" if
@@ -159,7 +181,7 @@ def direct_entry_info(db, acct, at=None, *, include_exposure=False):
         .where(m.Plan.account_id == acct.id, m.Plan.state == "direct",
                m.Command.updated_at >= start, m.Command.updated_at < end)))
     commands = [c for c in commands if c.payload.get("action") == "open"]
-    used = len(commands)
+    used = len({c.plan_id for c in commands})
     limit = settings.direct_entry_daily_limit
     current_risk = None
     risk_known = bool(include_exposure and acct.snapshot.get("complete") and acct.snapshot.get("orders") is not None
@@ -170,6 +192,8 @@ def direct_entry_info(db, acct, at=None, *, include_exposure=False):
         try:
             from .group_risk import exposure
             current_risk, _ = exposure(acct, set(), at)
+            from .touch import reserved
+            current_risk += reserved(db,acct)
         except CapabilityError:
             risk_known = False
     result = {"enabled": limit > 0, "risk_usd": settings.direct_entry_risk_usd,
@@ -178,6 +202,12 @@ def direct_entry_info(db, acct, at=None, *, include_exposure=False):
             "reset_at": end}
     if include_exposure:
         result["current_risk_usd"] = format(current_risk, "f") if risk_known else None
+        from .opening_policy import commission_rate
+        from .ticket_terms import minimum, remaining_slots
+        result["remaining_slots"]=remaining_slots(db,acct)
+        result["fees"]={r["symbol"]:dict(minimum=format(minimum(acct,r["symbol"]),"f"),
+                per_lot=format(commission_rate(acct,r["symbol"]),"f"))
+                for r in acct.snapshot.get("instruments",[]) if r["symbol"] in DIRECT_LIMITS}
     return result
 
 
@@ -188,6 +218,7 @@ def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
     at = now_ms()
     snap = acct.snapshot
     instruments = [rule for rule in snap.get("instruments", []) if rule["symbol"] in DIRECT_LIMITS]
+    from .direct_parts import view as direct_view
     from .market_basis import shortcuts
     quotes = {symbol: quote for symbol, quote in snap.get("quotes", {}).items() if symbol in DIRECT_LIMITS}
     references = shortcuts(db, acct, set(quotes), at)
@@ -213,7 +244,7 @@ def direct_open_state(db, acct, request_key=None, *, quote_expired=False):
         "direct_entry": direct_entry_info(db, acct, at, include_exposure=True),
         "limits": {symbol: {"spread": spread, "deviation": deviation}
                    for symbol, (spread, deviation) in DIRECT_LIMITS.items()},
-        "blockers": blocked, "command": command_view(command) if command else None,
+        "blockers": blocked, "command": direct_view(db,acct,command) if command else None,
         "request_not_accepted": quote_expired and command is None,
     }
 
@@ -274,12 +305,26 @@ def direct_open(db, acct, q):
     cap = min(Decimal(rule["lot_max"]), Decimal(q.review.lots)) if q.review else Decimal(rule["lot_max"])
     from .group_risk import exposure
     total, _ = exposure(acct, set(), at)
+    from .touch import reserved
+    total += reserved(db,acct)
     available = min(risk_usd, account_limit - total)
     if available < unit * Decimal(rule["lot_min"]) and available < risk_usd:
         fail("ACCOUNT_RISK_LIMIT", "剩余风险额度不足最小手数")
     lots = (min(available / unit, cap) / step).to_integral_value(rounding=ROUND_DOWN) * step
     if lots < Decimal(rule["lot_min"]):
         fail("SHARE_UNEXECUTABLE", "允许亏损不足以覆盖最小手数")
+    from .money import usd_rate
+    from .opening_policy import commission_rate
+    from .ticket_terms import capacity, minimum, size_with_fees
+    from .touch import allocate
+    parts = q.entry_policy.parts if q.entry_policy else 1
+    rate = commission_rate(acct,q.symbol)
+    if rate:
+        rate *= usd_rate(acct,at)
+    lots,budget=size_with_fees(acct,rule,parts,lots,unit,rate,available,at,dynamic=True)
+    if q.review and (minimum(acct,q.symbol) or rate or q.entry_policy) and Decimal(q.review.lots)!=lots:
+        fail("REVIEW_CHANGED","含逐票费用后可用手数变化，请重新确认")
+    capacity(db,acct,len(allocate(lots,parts,rule)))
     payload = {
         "action": "open", "symbol": q.symbol, "rule_version": rule["version"],
         "order_type": q.order_type, "lots": format(lots, "f"),
@@ -307,6 +352,9 @@ def direct_open(db, acct, q):
                           digest=digest(spec), created_at=at, approved_at=at)
     db.add(revision)
     db.flush()
+    if q.entry_policy and q.entry_policy.parts>1:
+        from .direct_parts import begin
+        return begin(db,acct,plan,PlanSpec.model_validate(spec),q,rule,at,budget)
     from .schemas import SubmitCommand
     command = submit_command(db, acct, SubmitCommand(account_id=acct.id, plan_id=plan.id,
         version=1, step_id="entry",
@@ -414,6 +462,29 @@ def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
     return {k: v[0] for k, v in result.items() if len(v) == 1}
 
 
+def watch_health(db, acct):
+    from .. import notification_transport, runtime_health
+    from .session_exceptions import market_health
+
+    worker, delivery = runtime_health.summary(db, ("trading_management", "notification_delivery"))
+    mark = worker.get("watermark") or {}
+    last = (mark.get("last_ok") or {}).get(acct.id)
+    from ..storage import Notification
+    reason = notification_transport.phone_reason(db)
+    last_delivery = db.scalar(select(Notification.status).where(
+        Notification.kind.in_(("trading", "test")),
+        Notification.status.in_(("server_accepted", "delivery_error")),
+        (Notification.kind == "test") | (Notification.payload["context"]["trading_account_id"].as_string() == acct.id)
+    ).order_by(Notification.created_at.desc()).limit(1))
+    if not reason and last_delivery == "delivery_error":
+        reason = "delivery_error"
+    if not reason and delivery.get("state") not in {"idle", "running", "ok"}:
+        reason = "delivery_unverified"
+    return dict(worker=last if acct.id in mark.get("healthy", []) and worker.get("state") != "stale" else None,
+                notifications=reason or "configured", checked_at=delivery.get("checked_at"),
+                market=market_health(db, acct, now_ms()))
+
+
 def state(db, acct, query=None, *, workflow_view=False):
     query = query or StateQuery(account_id=acct.id)
     snap = dict(acct.snapshot)
@@ -474,7 +545,9 @@ def state(db, acct, query=None, *, workflow_view=False):
         continuous = acct.identity["environment"] == "demo"
     except CapabilityError:
         continuous = False
-    return {**account_summary(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
+    from .touch import enabled
+    from .watch_policy import enabled as watch_enabled
+    return {**account_summary(acct), "watch_v1": watch_enabled(acct), **({"watch_health": watch_health(db, acct)} if watch_enabled(acct) else {}), "touch_entry_v1": enabled(acct), "until_flat_available": continuous, "trend_pending": report(acct, now_ms(), exit_sources), "candle_stop_v1": acct.identity["environment"]=="demo", "entry_editor_v1": True, "opening_editor_v2": True, "stop_indicators":catalog(db,acct,exit_sources), "entry_indicators": indicators(db, acct, exit_sources), "capture_sources": sources, "exit_sources": exit_sources,
             "archive_first_year": int(first_order[:4]) if first_order else None,
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
@@ -564,7 +637,7 @@ def _original_fill_guards(db, plan, approved, conditions):
         if frame := frames[version].get(step_id):
             state = inherited["state"] if inherited else evidence
             status = state.get("protection_status") or "waiting"
-            if state.get("status") == "needs_review" or evidence.get("guard_waiting"):
+            if state.get("status") == "needs_review" or evidence.get("guard_waiting") not in (None, "DEPENDENCY_PENDING"):
                 status = "needs_review"
             guards[position] = dict(timeframe=frame, version=version, status=status)
     return guards
@@ -610,7 +683,7 @@ def plan_view(db, row, *, with_broker_review=True):
                                    if k in {"threshold","close","previous","prior_level","observed_minutes","code","reason"}}
                                   if e.kind == "market_close_checked" else {}),
                                **({k: e.payload[k] for k in ("code","message","deadline","existing_positions_unchanged")
-                                   if k in e.payload} if e.kind in {"management_blocked","plan_expired"} else {}),
+                                   if k in e.payload} if e.kind in {"management_blocked","plan_expired","workflow_issue","workflow_recovered"} else {}),
                                **({"entry_buffer": e.payload["evidence"]["entry_buffer"]}
                                   if e.kind == "market_close_checked" and
                                   (e.payload.get("evidence") or {}).get("entry_buffer") else {}),
@@ -629,9 +702,16 @@ def plan_view(db, row, *, with_broker_review=True):
                                ("entry_buffer", "stop_calculation", "step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
                                 "current_sl", "target_sl", "sl", "version", "protection_evidence") if k in e.payload}}}
                               for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
-                                  m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),
+                                  m.Event.account_id == row.account_id, m.Event.kind != "protection_notified").order_by(m.Event.observed_at.desc(),
                                   m.Event.id.desc()))]
         steps = approved.spec["steps"] if approved else []
+        expanded = None
+        if approved and approved.spec.get("entry_policy"):
+            from .watch_scope import current
+            if current(db, row):
+                from .touch import expand
+                expanded = expand(db, row, PlanSpec.model_validate(approved.spec))
+                steps = expanded.model_dump(mode="json", exclude_none=True)["steps"]
         submitted = {c.step_id for c in commands if c.version == row.approved_version}
         submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
         filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"
@@ -667,7 +747,7 @@ def plan_view(db, row, *, with_broker_review=True):
             by_ticket = {o["ticket"]:o for o in account_row.snapshot.get("orders", [])}
             if owned or approved.spec.get("external") or approved.spec.get("positions"):
                 pending = [o for o in review["broker_review"]["orders"]
-                           if (approved.spec.get("split_entry") or any((s.get("condition") or {}).get("scale") for s in steps)) and o["status"] == "pending"]
+                           if (approved.spec.get("entry_policy") or approved.spec.get("split_entry") or any((s.get("condition") or {}).get("scale") for s in steps)) and o["status"] == "pending"]
                 review["broker_review"]["orders"] = pending + [by_ticket[p.ticket] for p in owned
                     if p.ticket in by_ticket and same_order(p, by_ticket[p.ticket], openings)]
         if approved and any(s.get("portions") for s in steps):
@@ -686,7 +766,7 @@ def plan_view(db, row, *, with_broker_review=True):
         review["broker_review"]["next_steps"] = [
             s["id"] for s in steps if row.state in {"active", "approved", "paused_entries", "expiring"}
             and (s.get("trigger") or s["intent"].get("position_step")) not in moved and s["id"] not in submitted and (not s.get("after") or s["after"] in filled)
-            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and now_ms() < deadline(s)
+            and (s["intent"]["action"] != "open" or (row.state != "paused_entries" and (deadline(s) is None or now_ms() < deadline(s))
                 and not account_row.snapshot.get("protection_conflicts")))
             and (not s["intent"].get("position_step") or live)]
     capture_step = next((s for s in (approved or revision).spec["steps"]
@@ -726,7 +806,7 @@ def plan_view(db, row, *, with_broker_review=True):
                     m.Position.account_id == row.account_id, m.Position.id.in_(ids),
                     m.Position.status == "closed"))) if ids - {p.id for p in owned} else set()
                 review["rules"] = rule_details(row, approved.spec, commands, conditions, owned,
-                    account_row.snapshot or {}, review["broker_review"], closed)
+                    account_row.snapshot or {}, review["broker_review"], closed, expanded=expanded)
         elif pending_entry:
             first, entry_cmd, evidence = pending_entry
             order = entry_cmd.result["order"]
@@ -817,6 +897,13 @@ def plan_view(db, row, *, with_broker_review=True):
     if approved:
         from .entry_preparation import prepared
         preparation = prepared(db, row)
+        from .watch_policy import is_protection_version
+        if is_protection_version(db, row) or (preparation and preparation.value.get("watch_v1")):
+            review["watch_protection"] = True
+            from .watch_scope import current
+            scope = current(db, row)
+            if scope:
+                review["watch_scope"] = {"version": scope.version, "spec": scope.spec}
         if preparation:
             review["entry_preparation"] = preparation.value
         from .supervision import view
@@ -833,11 +920,23 @@ def plan_view(db, row, *, with_broker_review=True):
                 supervision.update(status="waiting", reason=evidence["input_waiting"],
                                    next_action=evidence.get("input_reason") or "等待行情核验")
     if with_broker_review:
+        from .watch_policy import enabled as watch_enabled
+        if watch_enabled(account_row) and row.version > 1:
+            review["past_approvals"] = [
+                dict(version=r.version, spec=r.spec, approved_at=r.approved_at)
+                for r in db.scalars(select(m.Revision).where(
+                    m.Revision.account_id == row.account_id, m.Revision.plan_id == row.id,
+                    m.Revision.version < (row.approved_version or 0),
+                    m.Revision.approved_at.is_not(None)).order_by(m.Revision.version.desc()))
+            ]
         from .workflow import read
         if projected := read(db, account_row, row.id):
             review["workflow"] = projected[0]["workflow"]
             if approved and row.version != row.approved_version and not review["workflow"]["candidate_version"]:
                 revision = approved
+    if approved and approved.spec.get("entry_policy"):
+        from .touch import progress
+        review["entry_progress"] = progress(db, db.get(m.Account, row.account_id), row)
     return {**review, "id": row.id, "account_id": row.account_id, "version": row.version,
             "approved_version": row.approved_version, "state": row.state,
             "spec": revision.spec, "digest": revision.digest,
@@ -872,6 +971,9 @@ def save_plan(db, acct, q):
     from .entry_preparation import mode, require_single_entry
 
     require_single_entry(q.spec)
+    from .touch import admit
+    if q.spec.touch and q.opening_choice:
+        fail("TOUCH_ONLY", "触价挂单不支持开市补入")
     if q.spec.management_end=="until_flat":
         from .workflow_actions import require_capability
         require_capability(db)
@@ -879,6 +981,9 @@ def save_plan(db, acct, q):
         fail("DEMO_POLICY","持续管理当前仅开放模拟账户")
 
     existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
+    previous = (PlanSpec.model_validate(db.get(m.Revision, (existing.id, existing.approved_version)).spec)
+                if existing and existing.approved_version else None)
+    admit(acct, q.spec, draft=True, previous=previous)
     if q.entry_terms:
         terms = q.entry_terms
         if not mode(q.spec) or not q.spec.entry_deadline or (existing and existing.approved_version):
@@ -916,6 +1021,9 @@ def save_plan(db, acct, q):
         fail("VERSION_CONFLICT", "Reload current plan before editing")
     row.version += 1
     spec = q.spec.model_dump(mode="json", exclude_unset=True)
+    if q.spec.touch:
+        spec.setdefault("notify_ntfy", True)
+        spec["entry_policy"] = q.spec.entry_policy.model_dump()
     if q.spec.schema_version == 2:
         from ..config import settings
         from .market_basis import bind_levels
@@ -935,6 +1043,14 @@ def save_plan(db, acct, q):
         check_stop_account(acct,q.spec)
         bind_stops(db,acct,spec)
         identify(db, row, spec)
+        if previous and q.spec.positions:
+            from .watch_policy import is_protection_version
+            if is_protection_version(db, row):
+                # A TP is a desired broker value. Returning A → B → A must not
+                # reuse a consumed command from the first approval.
+                for item in spec["steps"]:
+                    if item["intent"].get("tp") is not None and item["intent"]["action"] == "modify":
+                        item["rule_id"] = uid()
     if q.spec.opening_policy_v2 is not None or q.spec.opening_policy_v3 is not None:
         fail("OPENING_POLICY", "开市授权必须由服务端生成")
     if q.opening_choice:
@@ -1050,6 +1166,8 @@ def apply_plan(db, acct, q):
     from .workflow_actions import withdrawn
     if withdrawn(db,row):
         fail("VERSION_CONFLICT","此修改已撤回")
+    if not row.approved_version and db.get(m.Revision,(row.id,row.version)).spec.get("entry_policy"):
+        fail("REVIEW_REQUIRED","触价计划须审阅后启动值守")
     return apply(db, acct, row, q)
 
 
@@ -1059,7 +1177,7 @@ def preview(db, acct, row):
         fail("VERSION_CONFLICT","此修改已撤回")
     spec = db.get(m.Revision, (row.id, row.version)).spec
     first = (spec.get("steps") or [{}])[0]
-    if row.state == "draft" and (spec.get("split_entry") or (first.get("condition") or {}).get("signal")
+    if row.state == "draft" and (spec.get("entry_policy") or spec.get("split_entry") or (first.get("condition") or {}).get("signal")
             or first.get("intent", {}).get("entry_policy") == "candle_capture_v2"
             or (first.get("module") == "entry" and first["intent"].get("sizing") == "risk_budget_usd_v1")):
         from .entry_preparation import review
@@ -1176,6 +1294,8 @@ def approve_plan(db, acct, q):
         return plan_view(db, row)
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(rev.spec))
+    from .touch import admit
+    admit(acct, PlanSpec.model_validate(rev.spec))
     if row.approved_version and row.approved_version != q.version:
         fail("APPROVAL_IN_USE", "Create a separate plan while an approved revision has exposure")
     if rev.spec.get("schema_version") == 2:
@@ -1244,6 +1364,8 @@ def submit_command(db, acct, q, *, triggered=False, trigger_evidence=None):
         from .scale_engine import expand
         spec=expand(db,acct,row,spec)
     step = next((s for s in spec.steps if s.id == q.step_id), None)
+    if step and spec.touch and step.module == "entry":
+        fail("CONDITION_REQUIRED", "触价入场由值守统一派发")
     if step and step.condition.scale:
         fail("CONDITION_REQUIRED", "仅可由加仓值守生成具体指令")
     if not step:
@@ -1557,7 +1679,8 @@ def get_command(db, acct, command_id):
     row = db.get(m.Command, command_id)
     if not row or row.account_id != acct.id:
         fail("NOT_FOUND", "Unknown command on this account")
-    return command_view(row)
+    from .direct_parts import view as direct_view
+    return direct_view(db,acct,row)
 
 
 def list_events(db, acct, q):

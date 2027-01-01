@@ -1,3 +1,5 @@
+import {OrderParts,OrderProgress} from "./OrderParts";
+import {splitLots,validParts} from "./lotAllocation";
 import { acceptsPick } from "./chartData";
 import {ChartTrigger} from "./OrderChart";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -152,7 +154,7 @@ export default function DirectOpenPage({
         if (pending && sample.command) {
           const alreadyFilled = restoredKey.current === pending.key && sample.command.state === "succeeded";
           restoredKey.current = undefined;
-          if (!alreadyFilled || !clearPending()) setCommand(sample.command);
+          if (!alreadyFilled || sample.command.entry_progress || !clearPending()) setCommand(sample.command);
         }
         if (pending && sample.request_not_accepted && !submitLock.current && clearPending()) {
           setError("上笔指令未受理，请核对最新报价后提交");
@@ -185,6 +187,8 @@ export default function DirectOpenPage({
     };
   }, [account.id, online, pending, requestStorage]);
 
+  const [parts,setParts]=useState("1");
+  const touchMode=account.touch_entry_v1===true;
   const info = snapshot?.direct_entry;
   const allowedRisk = risk ?? "10";
   const instruments = snapshot?.snapshot.instruments ?? [];
@@ -210,6 +214,7 @@ export default function DirectOpenPage({
           sl: prices.sl,
           tp: prices.tp,
           risk: allowedRisk,
+          parts: touchMode ? parts : undefined,
           now,
         })
       : undefined;
@@ -255,11 +260,13 @@ export default function DirectOpenPage({
                         : side
                           ? (evaluation?.error ?? "")
                           : "请选择买入或卖出";
-  const done = !busy && !!command && terminal.has(command.state);
+  const invalidSplit=touchMode&&(!validParts(parts)||!!(estimate&&rule&&!splitLots(estimate.lots,parts,rule).length));
+  const group=command?.entry_progress;
+  const done = !busy && !!command && terminal.has(command.state) && !(group?.awaiting_snapshot || Number(group?.active)>0 || Number(group?.unknown)>0 || Number(group?.pending)>0);
   const ordered = !!pending;
   const locked = busy || ordered;
   const fill =
-    command?.state === "succeeded"
+    command?.state === "succeeded" && (!group || group.parts===1)
       ? (command.result?.order as Order | undefined)
       : undefined;
   const directionLabel = side === "buy" ? "买入" : "卖出";
@@ -341,7 +348,7 @@ export default function DirectOpenPage({
       !estimate ||
       !rule ||
       !quote ||
-      blockedReason ||
+      invalidSplit || blockedReason ||
       !fresh(quote, Date.now()) || (usesReference && !fresh(snapshot?.snapshot.references?.[symbol], Date.now()))
     )
       return;
@@ -366,6 +373,7 @@ export default function DirectOpenPage({
     try {
       const result = await trading.directOpen(account.id, {
         idempotency_key: key,
+        ...(touchMode?{entry_policy:{mode:"manual_v1" as const,parts:Number(parts)}}:{}),
         symbol,
         order_type: side,
         sl: prices.sl,
@@ -400,6 +408,7 @@ export default function DirectOpenPage({
     setDerivedFields({sl:false,tp:false});
     setPreset(defaultPreset);
     setRisk(undefined);
+    setParts("1");
     setError("");
   }
 
@@ -407,7 +416,7 @@ export default function DirectOpenPage({
   const buttonText = busy
     ? "正在提交…"
     : done
-      ? command?.state === "succeeded"
+      ? command?.state === "succeeded" && fill
         ? "查看成交订单"
         : "重新开始"
       : ordered
@@ -685,6 +694,9 @@ export default function DirectOpenPage({
                 </strong>
               </div>
             </div>
+            {touchMode&&<OrderParts value={parts} change={setParts} disabled={locked} total={estimate?.lots} rule={rule} manual/>}
+            {!!estimate?.commission && <small>预计止损风险已含 {estimate.commission.toFixed(2)} USD 往返佣金</small>}
+            {group&&<OrderProgress progress={group} offline={!online||readFailed}/>}
             <div className="direct-open-detail-metrics">
               <span>
                 到止损 <b>{formatDistance(estimate?.stop)}</b>
@@ -748,7 +760,7 @@ export default function DirectOpenPage({
 
       <footer className="direct-open-footer">
         <div className="direct-open-feedback" role="status">
-          {fill ? (
+          {group ? <strong>已成 {group.filled} 手 · 未派发 {group.unsent} 手{group.unknown&&+group.unknown>0?" · 结果待核对":""}</strong> : fill ? (
             <>
               <strong>券商已确认成交</strong>
               <span>
@@ -781,7 +793,7 @@ export default function DirectOpenPage({
         <Button
           type="button"
           className={`direct-open-submit ${side ?? ""}${command?.state === "succeeded" ? " completed" : ""}`}
-          disabled={!done && (locked || !!blockedReason || !estimate)}
+          disabled={!done && (locked || invalidSplit || !!blockedReason || !estimate)}
           onClick={() => {
             if (command?.state === "succeeded" && fill) {
               if (!clearPending()) return;

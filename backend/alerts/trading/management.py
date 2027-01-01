@@ -9,7 +9,7 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
 from .conditions import crossing
-from .domain import blockers, fail, order_hash
+from .domain import blockers, fail, order_hash, verified_stop
 from .exits import fractional_lots
 from .market_basis import level_quote
 from .order_target import entry_command
@@ -246,7 +246,7 @@ def tick(db, acct):
     from .capture_management import inherited_stop, observe_prepared
     from .commands import blocking
     from .entry_preparation import WAITABLE, expire_unsent, prepared
-    from .group_exit import awaiting_tp_clearance
+    from .group_exit import awaiting_tp_clearance, interrupt_touch_exit
     from .group_exit import consume as consume_group
     from .group_exit import process as process_group
     from .managed_exit import evaluate, submit_trail, trail_candidate
@@ -260,6 +260,10 @@ def tick(db, acct):
     blocked = execution_blocked or inflight_id is not None
     plans = list(db.scalars(select(m.Plan).where(m.Plan.account_id == acct.id,
         m.Plan.state.in_({"approved", "active", "paused_entries", "expiring", "expired"})).order_by(m.Plan.id)))
+    if not execution_blocked:
+        from .manual import settle_closes
+        settle_closes(db, acct, plans)
+        plans = [p for p in plans if p.state != "completed"]
     preparations = {}
     closed_entries = set()
     for plan in plans:
@@ -300,6 +304,10 @@ def tick(db, acct):
                     finish(db, plan, acct, spec, observation)
                     closed_entries.add(plan.id)
                     continue
+        if spec.touch:
+            if execution_blocked or unknown:
+                record(db, plan, reason="EXECUTION_NOT_READY")
+            continue
         if (plan.state == "active" and not spec.split_entry and not first.condition.capture
                 and first.intent.order_type in {"buy_stop","buy_limit","sell_stop","sell_limit"}
                 and not db.scalar(select(m.Command.id).where(m.Command.plan_id == plan.id,
@@ -365,6 +373,7 @@ def tick(db, acct):
     additions=[job for job in additions if not job[-1].get("cancel")]
     candidates = []
     new_captures = []
+    touch_entries = []
     waiting_entry = blocking(db, acct.id)
     for plan in plans:
         if plan.id in closed_entries or plan.state in {"approved","stopped"}:
@@ -398,7 +407,26 @@ def tick(db, acct):
                         continue
                     return
             try:
-                if spec.split_entry:
+                if spec.touch:
+                    from .touch import state as touch_state
+                    from .touch_execution import manage as manage_touch
+                    data = touch_state(db,plan,spec.steps[0].id)
+                    original = db.get(m.ConditionState,(plan.id,plan.approved_version,spec.steps[0].id))
+                    inherited = not data and original and original.evidence.get("position_id")
+                    if not inherited and (not data or not data.get("triggered")):
+                        if data and data.get("parts"):
+                            if manage_touch(db,acct,plan,spec,at,safety_only=True)=="sent":
+                                return
+                            if plan.state=="expired":
+                                continue
+                        touch_entries.append((plan,spec))
+                        continue
+                    status=None if inherited else manage_touch(db,acct,plan,spec,at)
+                    if status=="sent":
+                        return
+                    if plan.state=="completed" or finish_flat(db,acct,plan):
+                        continue
+                elif spec.split_entry:
                     if not preparation:
                         plan.state = "stopped"
                         continue
@@ -424,7 +452,7 @@ def tick(db, acct):
 
             if not reconcile_holding(db, acct, plan):
                 continue
-        capture = next((s for s in spec.steps if s.condition.capture), None)
+        capture = None if spec.touch else next((s for s in spec.steps if s.condition.capture), None)
         if capture and any(s.condition.scale for s in spec.steps):
             anchor = db.get(m.ConditionState,(plan.id,plan.approved_version,capture.id))
             if anchor and (pid:=anchor.evidence.get("position_id")) and db.get(m.Position,pid).status=="closed":
@@ -457,6 +485,9 @@ def tick(db, acct):
         if not ended and plan.state in {"active","paused_entries"} and (queued := next_reserved(db, plan, spec)):
             ready.append(queued)
         if not ended and plan.state in {"active", "paused_entries"}:
+            if spec.touch:
+                from .touch_guard import candidates as touch_guards
+                ready.extend(touch_guards(db,acct,plan,spec,at))
             for alias in spec.positions:
                 guard = inherited_stop(db, acct, plan, spec, alias, at)
                 if guard:
@@ -464,6 +495,8 @@ def tick(db, acct):
         if capture and coordinated and state.get("protection_status") == "candidate" and not state.get("waiting_for"):
             ready.append((capture, {"stop": state["protection_sl"]}))
         waiting, observed = None, None
+        from .watch_policy import is_protection_version
+        watch_protection = bool((spec.positions or spec.touch) and is_protection_version(db, plan))
         rule_checks = {}
         for step in spec.steps:
             if any(chosen.id==step.id for chosen,_ in ready):
@@ -472,6 +505,8 @@ def tick(db, acct):
                 continue
             key = (plan.id, plan.approved_version, step.id)
             row = db.get(m.ConditionState, key)
+            if row and row.evidence.get("exit_interrupted"):
+                continue
             alias = step.trigger if step.module == "add" else step.intent.position_step
             if spec.schema_version == 2 and alias:
                 binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
@@ -479,7 +514,8 @@ def tick(db, acct):
                     continue
                 if binding and binding.evidence.get("position_id"):
                     pos = db.get(m.Position, binding.evidence["position_id"])
-                    if pos.status == "closed" and (not step.exit_scope or step.condition.source == "mt4_r_v1"):
+                    if pos.status == "closed" and not (spec.touch and step.targets and step.trigger==spec.steps[0].id) and (
+                            not step.exit_scope or step.condition.source == "mt4_r_v1"):
                         continue
             if step.condition.kind in {"protection_v1","boundary_v1"} and alias and (
                     not binding or not binding.evidence.get("position_id")):
@@ -505,6 +541,9 @@ def tick(db, acct):
                 if not dependency and not (inherited and inherited.evidence.get("confirmed")):
                     if (prerequisite and prerequisite.state in {"rejected", "expired"} and
                             prerequisite.payload["action"] == "modify" and prerequisite.payload.get("tp") == "0"):
+                        if (spec.touch and step.module == "exit") or watch_protection:
+                            interrupt_touch_exit(db, acct, plan, step, "BROKER_TP_CLEAR_FAILED")
+                            continue
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", {"step_id": step.id, "reason": "BROKER_TP_CLEAR_FAILED"},
                               plan_id=plan.id)
@@ -516,6 +555,9 @@ def tick(db, acct):
                         waiting = "RECONCILIATION_REQUIRED"
                         continue
                 except CapabilityError as error:
+                    if (spec.touch and step.module == "exit") or watch_protection:
+                        interrupt_touch_exit(db, acct, plan, step, error.code)
+                        continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", {"step_id": step.id, **error.result()}, plan_id=plan.id)
                     break
@@ -618,6 +660,9 @@ def tick(db, acct):
                     if step.id in rule_checks:
                         rule_checks[step.id]["waiting_reason"] = waiting
                     if waiting in {"EXIT_WINDOW_MISSED", "SOURCE_BINDING_CHANGED", "DRAWING_BINDING_CHANGED", "MANAGEMENT_CONFLICT"}:
+                        if (spec.touch and step.module == "exit") or watch_protection:
+                            interrupt_touch_exit(db, acct, plan, step, error.code)
+                            continue
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", {"step_id": step.id, **error.result()}, plan_id=plan.id)
                         break
@@ -647,6 +692,9 @@ def tick(db, acct):
                         waiting = error.code
                         continue
                     if error.code != "DEPENDENCY_PENDING":
+                        if (spec.touch and step.module == "exit") or watch_protection:
+                            interrupt_touch_exit(db, acct, plan, step, error.code)
+                            continue
                         plan.state = "stopped"
                         event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
                         break
@@ -662,6 +710,9 @@ def tick(db, acct):
                         continue
                     if error.code == "DEPENDENCY_PENDING":
                         continue
+                    if (spec.touch and step.module == "exit") or watch_protection:
+                        interrupt_touch_exit(db, acct, plan, step, error.code)
+                        continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
                     break
@@ -669,6 +720,9 @@ def tick(db, acct):
                 stale = (now_ms() >= current["execution_deadline"] if "execution_deadline" in current
                          else not 0 <= now_ms() - current["observed_at"] <= 15_000)
                 if stale:
+                    if (spec.touch and step.module == "exit") or watch_protection:
+                        interrupt_touch_exit(db, acct, plan, step, "exit_signal_stale")
+                        continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", {"reason": "exit_signal_stale", "step_id": step.id},
                           plan_id=plan.id)
@@ -753,6 +807,9 @@ def tick(db, acct):
                         event(db, acct, "protection_preserved", {"step_id": step.id}, plan_id=plan.id)
                         continue
                     if error.code in {"DEPENDENCY_PENDING", "POSITION_CLOSED"}:
+                        continue
+                    if (spec.touch and step.module == "exit") or watch_protection:
+                        interrupt_touch_exit(db, acct, plan, step, error.code)
                         continue
                     plan.state = "stopped"
                     event(db, acct, "management_blocked", error.result(), plan_id=plan.id)
@@ -850,6 +907,11 @@ def tick(db, acct):
         if plan.state == "stopped":
             continue
         if step.condition.capture:
+            if current.get("touch_guard"):
+                from .touch_guard import submit as submit_touch_guard
+                if submit_touch_guard(db,acct,plan,spec,step.id,at):
+                    return
+                continue
             if current.get("inherited"):
                 if inherited_stop(db, acct, plan, spec, step.id, at, defer=False):
                     return
@@ -898,7 +960,8 @@ def tick(db, acct):
 
                 skip_split_remainder(db, acct, plan, step, error.code)
                 continue
-            if (step.condition.managed_exit or step.condition.kind in {"at_or_above", "at_or_below"}) and error.code in {
+            if (step.condition.managed_exit or step.condition.kind in {"at_or_above", "at_or_below"}
+                    or (step.module == "protection" and is_protection_version(db, plan))) and error.code in {
                     "QUOTE_STALE", "SPREAD_LIMIT", "PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
                 if error.code == "SPREAD_LIMIT":
                     row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
@@ -921,6 +984,10 @@ def tick(db, acct):
                 continue
             if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
+                continue
+            if ((spec.touch and step.module == "exit" and step.intent.action == "close")
+                    or (step.module == "protection" and is_protection_version(db, plan))):
+                interrupt_touch_exit(db, acct, plan, step, error.code)
                 continue
             if step.exit_window_seconds and step.intent.action == "close":
                 consume_group(db, acct, plan, step, error.code)
@@ -950,6 +1017,9 @@ def tick(db, acct):
         return
     if scale_engine.send(db, acct, additions):
         return
+    for plan, spec in touch_entries:
+        if manage_touch(db,acct,plan,spec,now_ms())=="sent":
+            return
     for plan, spec, capture in new_captures:
         sent, _ = check_capture(db, acct, plan, spec, capture)
         if sent:
@@ -991,9 +1061,17 @@ def note_blocked_exposure(db, acct, plan, at, *, reason="EXECUTION_NOT_READY"):
                     and capture_period(at, binding.timeframe, binding.calendar)[0] > start):
                 action = "protect"
             elif state.get("ticket") and not state.get("filled") and (
-                    at >= cutoff or plan.state == "paused_entries" or state.get("frozen_trigger")):
+                    (cutoff is not None and at >= cutoff) or plan.state == "paused_entries" or state.get("frozen_trigger")):
                 action = "cancel"
         if not action and state.get("exit_triggered") and not state.get("consumed"):
+            if (step.intent.action == "modify" and not step.targets
+                    and step.intent.sl_policy == "entry_break_even_v1"):
+                edits = db.scalars(select(m.Command).where(
+                    m.Command.account_id == acct.id, m.Command.plan_id == plan.id,
+                    m.Command.version == plan.approved_version, m.Command.step_id == step.id,
+                )).all()
+                if len(edits) == 1 and verified_stop(edits[0]):
+                    continue
             action = "protect" if step.intent.action == "modify" else "close"
         if action:
             break

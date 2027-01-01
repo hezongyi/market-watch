@@ -71,7 +71,7 @@ def refresh_entry_quote(db, acct, q):
             order.ticket or revision.approved_at is not None):
         fail("NOT_ENTRY_DRAFT", "仅可更新未批准的市价入场草稿")
     at = now_ms()
-    if at >= (spec.entry_deadline or spec.expires_at):
+    if spec.entry_due(at):
         fail("ENTRY_DEADLINE", "已超过入场期限，可以归档草稿")
     quote = acct.snapshot.get("quotes", {}).get(order.symbol)
     if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
@@ -139,17 +139,17 @@ def validate(db,acct,spec,at,result, *, configuration_only=False):
     order=first.intent
     if (spec.attached or first.module!="entry" or (first.condition.kind!="immediate" and not (configuration_only and first.condition.signal)) or
             order.action!="open" or order.order_type not in {"buy","sell","buy_limit","sell_limit","buy_stop","sell_stop"}
-            or (order.sizing!="fixed_lots_v1" and (not configuration_only or not spec.entry_deadline
+            or (order.sizing!="fixed_lots_v1" and (not configuration_only or (not spec.touch and not spec.entry_deadline)
                 or (order.order_type in {"buy", "sell"} and not first.condition.signal)))
             or first.trigger or first.targets or order.position_step):
         fail("ENTRY_REQUIRED","请选择一笔带止损的市价或挂单入场，或绑定已有持仓")
-    if at>=(spec.entry_deadline or spec.expires_at):
+    if spec.entry_due(at):
         fail("ENTRY_DEADLINE","已超过入场期限")
     pending_entry = order.order_type not in {"buy", "sell"}
     entry_side = order.order_type.split("_", 1)[0]
-    if pending_entry and not spec.entry_deadline:
+    if pending_entry and (not spec.touch and not spec.entry_deadline):
         fail("ENTRY_DEADLINE", "挂单入场必须设置入场截止时间")
-    if pending_entry:
+    if pending_entry and not spec.touch:
         capability = "pending_expiry_v1" if order.order_type == "sell_stop" else "split_pending_expiry_v1"
         if not acct.snapshot.get(capability) or not acct.snapshot.get("pending_expiry_receipt_v1"):
             fail("PENDING_EXPIRY_UNVERIFIED", "当前 MT4 桥接尚不能核验券商原生挂单到期时间")

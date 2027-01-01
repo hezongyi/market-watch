@@ -108,8 +108,8 @@ def split_exposure_tickets(commands, snapshot):
     return live.keys()
 
 
-def snapshot_exposure(snapshot):
-    account = SimpleNamespace(snapshot=snapshot, identity=snapshot["identity"])
+def snapshot_exposure(snapshot, account_id=None, *, price_risks=None):
+    account = SimpleNamespace(id=account_id, snapshot=snapshot, identity=snapshot["identity"])
     rules = {r["symbol"]: r for r in snapshot["instruments"]}
     exposure, unavailable = {}, {}
     for order in snapshot["orders"]:
@@ -128,8 +128,58 @@ def snapshot_exposure(snapshot):
             continue
         distance = (Decimal(order["open_price"]) - Decimal(order["sl"])) * (
             1 if order["order_type"].startswith("buy") else -1)
-        exposure[ticket] = fee + max(Decimal(0), distance) * Decimal(order["lots"]) * value / Decimal(rule["tick_size"])
+        price_risk = max(Decimal(0), distance) * Decimal(order["lots"]) * value / Decimal(rule["tick_size"])
+        exposure[ticket] = fee + price_risk
+        if price_risks is not None:
+            price_risks[ticket] = price_risk
     return exposure, unavailable
+
+
+def carry_fees(acct, snapshot, commands, rates):
+    """Keep the verified source rate through history rollover and ticket replacement."""
+    from .opening_policy import commission_rate
+
+    prior = {o["ticket"]: o for o in acct.snapshot.get("orders", [])}
+    old_rates = acct.snapshot.get("opening_fee_rates", {})
+    current = {o["ticket"]: o for o in snapshot["orders"]}
+    observed = SimpleNamespace(snapshot=snapshot)
+    observed_rates = {}
+    for cmd in sorted(commands, key=lambda c: (c.updated_at, c.id)):
+        result = cmd.result or {}
+        remaining = result.get("remaining_order")
+        if (
+            cmd.payload.get("action") != "close"
+            or not remaining
+            or not result.get("broker_verified")
+            or not result.get("closed_lots")
+        ):
+            continue
+        before = cmd.payload["ticket"]
+        after = remaining["ticket"]
+        if before == after or after not in current or not matches(remaining, current[after]):
+            continue
+        source = prior.get(before)
+        if (
+            source
+            and source["status"] == "position"
+            and source["symbol"] == remaining["symbol"]
+            and source["order_type"] == remaining["order_type"]
+            and Decimal(source["open_price"]) == Decimal(remaining["open_price"])
+            and Decimal(source["lots"])
+            == Decimal(remaining["lots"]) + Decimal(result["closed_lots"])
+            and before in old_rates
+        ):
+            rates[after] = old_rates[before]
+    for ticket, order in current.items():
+        old = prior.get(ticket)
+        if old and ticket in old_rates and matches(old, order):
+            rates[ticket] = str(max(Decimal(rates.get(ticket, 0)), Decimal(old_rates[ticket])))
+        if ticket in rates:
+            symbol = order["symbol"]
+            if symbol not in observed_rates:
+                observed_rates[symbol] = commission_rate(observed, symbol)
+            rates[ticket] = str(max(Decimal(rates[ticket]), observed_rates[symbol]))
+    return rates
 
 
 def record_snapshot(db, acct, snapshot, *, check_protection=True):
@@ -147,16 +197,21 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
     if check_protection:
         # Compute once for all open tickets so account exposure is independent of group iteration order.
         rates={}
-        active_tickets={o["ticket"] for o in snapshot["orders"]}
+        active_tickets={o["ticket"]:o for o in snapshot["orders"]}
         for cmd in all_commands:
             ticket=((cmd.result or {}).get("order") or {}).get("ticket")
             if cmd.payload["action"]!="open" or ticket not in active_tickets:
                 continue
+            if not matches(cmd.result["order"],active_tickets[ticket],command_id=cmd.id):
+                continue
             origin=db.get(m.Revision,(cmd.plan_id,cmd.version))
             costs=entry_cost(db,acct,origin,cmd)
             if costs and "fee_per_lot" in costs:
-                rates[ticket]=costs["fee_per_lot"]
-        snapshot["opening_fee_rates"]=rates
+                previous = next((o for o in acct.snapshot.get("orders", [])
+                    if o["ticket"] == ticket and matches(cmd.result["order"],o,command_id=cmd.id)),None)
+                prior = acct.snapshot.get("opening_fee_rates", {}).get(ticket,0) if previous else 0
+                rates[ticket]=str(max(Decimal(costs["fee_per_lot"]), Decimal(prior)))
+        snapshot["opening_fee_rates"]=carry_fees(acct,snapshot,all_commands,rates)
     protection, pending_modifies, latest = {}, defaultdict(list), {}
     for cmd in sorted(all_commands, key=lambda c: (c.updated_at, c.id)):
         result = cmd.result or {}
@@ -188,12 +243,21 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                         budget = next((cmd for order, cmd in reversed(pending_modifies[ticket])
                                        if matches(original, order)), opening)
                         if exposure is None:
-                            amounts, unavailable = snapshot_exposure(snapshot)
+                            price_risks = {}
+                            amounts, unavailable = snapshot_exposure(snapshot, acct.id, price_risks=price_risks)
                             exposure = sum(amounts.values(), Decimal(0))
                         risk = unavailable.get(ticket)
-                        if risk is None and amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
-                            risk = "fill_exceeds_step_budget"
                         opening_revision = db.get(m.Revision, (opening.plan_id, opening.version))
+                        # Match the original receipt's step budget. Account and group
+                        # ceilings always use the full exposure, including paid fees.
+                        step_amounts = amounts
+                        if (opening_revision and opening_revision.spec.get("steps")
+                                and not opening.payload.get("gtc")
+                                and ticket not in snapshot["opening_fee_rates"]
+                                and entry_cost(db, acct, opening_revision, opening) is None):
+                            step_amounts = price_risks
+                        if risk is None and step_amounts[ticket] > Decimal(budget.payload["max_loss_usd"]):
+                            risk = "fill_exceeds_step_budget"
                         if not risk and (opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")) and logical_entry(db,opening_revision,opening):
                             from .opening_execution import fill_violation
                             risk = fill_violation((opening_revision.spec.get("opening_policy_v3") or opening_revision.spec.get("opening_policy_v2")), opening.payload, live_order["open_price"])
@@ -211,7 +275,7 @@ def record_snapshot(db, acct, snapshot, *, check_protection=True):
                                         risk="fill_group_risk_unknown"
                                     else:
                                         group_risk=sum((amounts[k] for k in members), Decimal(0))
-                            if opening_revision.spec.get("split_entry"):
+                            if opening_revision.spec.get("split_entry") or opening.payload.get("gtc"):
                                 try:
                                     members = split_exposure_tickets(commands, snapshot)
                                     if any(member in unavailable for member in members):

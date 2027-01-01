@@ -10,7 +10,7 @@ export function ScaleSummary({ step }: { step?: Step }) {
     <div className="trading-summary">
       <strong>
         {step.intent.symbol} · {step.intent.order_type === "sell" ? "空" : "多"}{" "}
-        · 累计上限 {p.total_lots} 手
+        · 累计上限 {p.total_lots} 手{p.parts && " · 每次请求 "+p.parts+" 份"}
       </strong>
       {p.once && (
         <p>

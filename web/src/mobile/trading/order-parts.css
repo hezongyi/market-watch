@@ -1,0 +1,30 @@
+.mobile-app .oms-parts {
+  display: grid;
+  gap: 6px;
+  margin-block: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.mobile-app .oms-parts [role="group"] {
+  display: grid;
+  grid-template-columns: minmax(4em, 1fr) 42px 56px 42px;
+  align-items: center;
+  gap: 6px;
+}
+.mobile-app .oms-parts [role="group"] :is(button, input) {
+  height: 42px;
+  padding: 0;
+  text-align: center;
+  font-size: 16px;
+  min-width: 0;
+}
+.mobile-app .oms-parts small {
+  font-size: 13px;
+  opacity: 0.84;
+}
+.mobile-app .oms-parts summary {
+  padding-block: 8px;
+  cursor: pointer;
+}

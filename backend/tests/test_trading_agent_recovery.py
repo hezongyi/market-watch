@@ -178,7 +178,8 @@ def test_terminal_poll_retries_only_transient_windows_locks(monkeypatch, code):
         assert calls == [4] and not waits
 
 
-def test_snapshot_lock_exhaustion_is_bounded(monkeypatch):
+@pytest.mark.parametrize("code", [32, None])
+def test_snapshot_lock_exhaustion_is_bounded(monkeypatch, code):
     waits = []
     monkeypatch.setattr(agent.time, "sleep", waits.append)
 
@@ -191,7 +192,7 @@ def test_snapshot_lock_exhaustion_is_bounded(monkeypatch):
         def snapshot(self):
             self.reads += 1
             error = PermissionError("snapshot in use")
-            error.winerror = 32
+            error.winerror = code
             raise error
 
     terminal = Terminal()

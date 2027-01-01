@@ -6,7 +6,7 @@ import type { Rule } from "./PositionRules";
 export function restoreEntry(plan?:Plan) {
   const spec=plan?.spec;
   const entry=spec?.steps[0];
-  if (!spec || spec.schema_version!==2 || !spec.entry_deadline || spec.split_entry ||
+  if (!spec || spec.schema_version!==2 || (!spec.entry_deadline && spec.entry_policy?.mode!=="touch_v1") || spec.split_entry ||
       entry?.id!=="entry" || entry.module!=="entry" || entry.intent.entry_policy==="candle_capture_v1" ||
       spec.max_adds && spec.max_adds!==1 && !spec.steps.some(s=>s.condition?.scale)) return;
   const add=spec.steps.find(step=>step.module==="add");
@@ -36,14 +36,14 @@ export function restoreEntry(plan?:Plan) {
       scale.exitMode=i.close_remaining?"all":"half";
       continue;
     }
-    if (!c || (!step.portions && (step.targets?.length || step.trigger)) || step.priority || i.position_step!==entry.id ||
+    if (!c || (!step.portions && !step.cancel_entry_remainder && (step.targets?.length || step.trigger)) || step.priority || i.position_step!==entry.id ||
         (step.after && step.after!==entry.id) || (!c.managed_exit &&
         !["mt4_r_v1","mt4_exit_v1"].includes(c.source??"") && c.kind!=="immediate")) return;
     const action=i.action==="modify" && i.tp!=null && c.kind==="immediate" ? (Number(i.tp)?"broker_tp":"clear_tp")
       : step.portions?"portion":i.original_fraction==="1/3"?"third":i.original_fraction?"part":i.close_remaining?"all":i.action==="close" && i.lots?"fixed":
       i.sl_policy==="entry_break_even_v1"?"be":i.sl_policy==="confirmed_trail_v1"?"trail":i.sl?"stop":undefined;
     if (!action) return;
-    rules.push({action,exit_offset:step.exit_offset,exit_window_seconds:step.exit_window_seconds,portions:step.portions,defensive:step.defensive,unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
+    rules.push({action,cancel_entry_remainder:step.cancel_entry_remainder,exit_offset:step.exit_offset,exit_window_seconds:step.exit_window_seconds,portions:step.portions,defensive:step.defensive,unit:c.source==="mt4_r_v1"?"r":c.kind==="at_or_below"?"below":"above",
       value:step.exit_offset?.base??c.threshold,stop:i.sl,tp:i.tp,lots:i.lots,afterEntry:!!step.after,
       percent:action==="part"?String(Number(i.original_fraction)*100):"",
       managed_kind:c.managed_exit?c.kind:undefined, managed_exit:c.managed_exit,retain_broker_tp:step.retain_broker_tp});

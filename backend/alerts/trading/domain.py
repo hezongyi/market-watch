@@ -31,6 +31,16 @@ def order_hash(row, *, legacy=False):
     return digest(fields)
 
 
+def verified_stop(cmd):
+    """A confirmed stop edit, never an acceptance or a different broker order."""
+    result = cmd.result or {}
+    order = result.get("order") or {}
+    return (cmd.state == "succeeded" and cmd.payload.get("action") == "modify"
+            and result.get("broker_verified") is True and order.get("status") == "position"
+            and order.get("ticket") and order["ticket"] == cmd.payload.get("ticket")
+            and D(order.get("sl") or 0) == D(cmd.payload.get("sl") or 0) > 0)
+
+
 def blockers(account, at):
     snapshot = account.snapshot
     result = []
@@ -89,6 +99,8 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
     if intent.action != "open":
         if not ticket or order_hash(ticket) != intent.expected_order_hash:
             fail("TICKET_CONFLICT", "Ticket changed or is missing; review current broker facts")
+        if intent.gtc and (ticket["status"] != "pending" or not ticket.get("gtc") or ticket.get("expiration")):
+            fail("TICKET_CONFLICT", "长期挂单状态已变化")
         if intent.expected_expiration is not None and (
                 ticket["status"] != "pending" or ticket.get("expiration") != intent.expected_expiration):
             fail("TICKET_CONFLICT", "原票到期时间已变化")
@@ -132,6 +144,10 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
             loss = max(D(0), (entry - effective_sl) * (1 if buy else -1)) / tick * tick_usd * D(ticket["lots"])
             if effective_sl and not tighten_only and (loss > D(intent.max_loss_usd) or loss > D(risk_limit)):
                 fail("RISK_LIMIT", "Modified protection exceeds approved USD budget")
+    if intent.gtc and intent.action=="modify":
+        side = 1 if order_type in {"buy_stop","sell_limit"} else -1
+        if side*(D(ticket["open_price"])-market)<=D(rule["freeze_distance"]) or side*(price-market)<=distance:
+            fail("PENDING_DISTANCE","挂单进入冻结距离，暂不能改价")
     if intent.action == "open":
         if order_type in {"buy", "sell"} and abs(price - market) > D(intent.max_deviation):
             fail("DEVIATION_LIMIT", "Execution quote moved beyond approved deviation")

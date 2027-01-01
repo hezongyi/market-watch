@@ -557,6 +557,39 @@ def test_same_ticket_ea_receipt_and_late_history(database, account_id, tmp_path)
     terminal.close()
 
 
+@pytest.mark.parametrize("fee_policy", [False, True])
+def test_pending_step_matches_approved_fee_basis(database, account_id, tmp_path, fee_policy):
+    from alerts.trading.reconciliation import snapshot_exposure
+
+    terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        q = approved(db, a)
+        rev = db.get(m.Revision, (q.plan_id, 1))
+        pending = intent(order_type="buy_stop", price="1.10100", sl="1.09773",
+                         lots="0.03", max_loss_usd="10")
+        rev.spec = {**rev.spec, "steps": [{"id": "entry", "intent": pending}]}
+        service.submit_command(db, a, q)
+    roundtrip(database, account_id, terminal)
+    with database.begin() as db:
+        a = service.account(db, account_id)
+        snap = terminal.snapshot()
+        order = snap["orders"][0]
+        ticket = order["ticket"]
+        if fee_policy:
+            rev = db.get(m.Revision, (q.plan_id, 1))
+            rev.spec = {**rev.spec, "entry_policy": {"mode": "touch_v1", "parts": 1}}
+        order.update(order_type="buy", status="position", commission="-0.24")
+        snap["sequence"] = a.sequence + 1
+        bridge.sync(db, a, 1, s.Snapshot(**snap))
+        assert snapshot_exposure(a.snapshot, a.id)[0][ticket] == Decimal("10.05")
+        if fee_policy:
+            assert a.snapshot["protection_conflicts"][ticket]["reason"] == "fill_exceeds_step_budget"
+        else:
+            assert ticket not in a.snapshot.get("protection_conflicts", {})
+    terminal.close()
+
+
 @pytest.mark.parametrize("mode", ["gap", "repriced", "in_flight", "account", "unverified"])
 def test_gap_fill_above_budget_pauses_new_entries_and_preserves_actual_entry(database, account_id, tmp_path, mode):
     terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())

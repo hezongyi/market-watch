@@ -31,9 +31,11 @@ def poll_terminal(terminal, generation):
         except OSError as error:
             # Windows may deny replacement while MT4 has session.tsv open.
             code = getattr(error, "winerror", None)
-            if code not in (5, 32, 33) or attempt == 3:
+            # Python file opens can report EACCES without a Win32 code.
+            busy = code in (5, 32, 33) or (code is None and isinstance(error, PermissionError))
+            if not busy or attempt == 3:
                 raise
-            logging.warning("bridge_mailbox_busy utc=%d stage=%s winerror=%d retry=%d",
+            logging.warning("bridge_mailbox_busy utc=%d stage=%s winerror=%s retry=%d",
                             time.time(), stage, code, attempt + 1)
             time.sleep(0.025 * (attempt + 1))
 
@@ -107,8 +109,11 @@ def run(config):
                                 ws.send(json.dumps({"type": "receipt", "body": result}))
                                 continue
                         # Existing uncertain handoffs are queried, never rewritten.
-                        result = terminal.query(frame["command_id"]) or {
-                            "command_id": frame["command_id"], "state": "executing", "evidence": {}}
+                        # A file preflight rejection exists only in SQLite. A duplicate frame
+                        # must not turn that durable refusal back into an executing command.
+                        key = frame["command_id"]
+                        result = terminal.query(key) or journal.result(key) or {
+                            "command_id": key, "state": "executing", "evidence": {}}
                         journal.save_result(frame["command_id"], result)
                         ws.send(json.dumps({"type": "receipt", "body": result}))
                     elif frame["type"] == "m1_request" and recover_m1:

@@ -1,0 +1,643 @@
+/* Local host styles for the mobile views in the standalone preview. */
+.mobile-app {
+  --accent: var(--blue);
+  --surface: var(--card);
+  --muted: var(--dim);
+  --up: var(--green);
+  --down: var(--red);
+  --text: var(--ink);
+  --warning: var(--amber);
+  --selected: var(--soft);
+}
+.device > article {
+  font-size: 15px;
+}
+.trading-plan-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.trading-plan-scroll {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  scrollbar-width: thin;
+  padding-top: 8px;
+}
+.trading-full-header {
+  display: flex;
+  align-items: center;
+  padding-inline: 8px !important;
+}
+.trading-full-header button {
+  width: 40px;
+  color: var(--ink);
+}
+.trading-full-header svg {
+  width: 18px;
+}
+.trading-plan-heading h1 {
+  font-size: 1.17em;
+  line-height: 1.45;
+}
+.trading-plan-heading strong {
+  font-size: 1em;
+}
+.trading-plan-subtitle {
+  font-size: 0.8em;
+}
+.plan-body > section:first-child {
+  margin: 0;
+}
+.plan-sheet .oms-overview .focusTitle {
+  font-size: 1.48em;
+}
+.plan-sheet .oms-overview .metrics {
+  border-top: 1px solid var(--line);
+}
+.plan-sheet .oms-overview .metrics strong {
+  white-space: normal;
+}
+.plan-sheet .oms-overview .graph {
+  display: block;
+  margin-top: 14px;
+  width: 100%;
+}
+.plot svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  stroke-width: 1;
+}
+.graph .spread {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.92em;
+}
+.plan-sheet .oms-overview .verify {
+  margin: -9px 0;
+  justify-content: flex-start;
+  font-size: 0.84em;
+  color: var(--dim);
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+}
+.verify svg:first-child {
+  color: var(--green);
+}
+.verify svg.lucide-triangle-alert {
+  color: var(--amber);
+}
+.verify small {
+  margin-left: auto;
+}
+.plan-sheet .oms-overview .liveprice {
+  font-size: 0.89em;
+  color: var(--accent);
+  margin-top: -12px;
+  min-height: 38px;
+  padding-inline: 6px;
+}
+.oms-overview .spread strong {
+  font-size: 1.05em;
+}
+.oms-overview .summary {
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+.oms-overview p {
+  margin: 0;
+}
+.oms-overview .focus p {
+  margin-top: 6px;
+  color: var(--amber);
+}
+.oms-overview .group p,
+.oms-overview .group .pair {
+  margin-block: 6px;
+}
+.mobile-app .oms-parts [role="group"] :is(input, button) {
+  width: 100%;
+  background: var(--bg);
+  border-radius: 9px;
+}
+.mobile-app .oms-parts button {
+  color: var(--accent);
+}
+.mobile-app .oms-parts {
+  font-size: inherit;
+}
+.mobile-app .oms-parts small {
+  font-size: 0.89em;
+}
+.plan-detail-card {
+  background: var(--card);
+  border-radius: 16px;
+}
+.plan-body > .oms-holdings {
+  background: none;
+  padding: 0;
+}
+.plan-body dl {
+  margin: 0;
+}
+.plan-body dd {
+  margin: 0;
+}
+.plan-body .oms-holdings summary {
+  color: inherit;
+}
+.actions {
+  gap: 10px;
+}
+.actions button {
+  min-height: 48px;
+  font-weight: 620;
+  padding: 4px;
+}
+.actions button:last-child {
+  background: var(--brand);
+  color: white;
+  flex: 1.2;
+}
+.device .simulator {
+  font-size: 13px;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0;
+  background: var(--soft);
+}
+.device {
+  position: relative;
+}
+.device:has(.simulator) > article {
+  height: min(800px, calc(100dvh - 96px));
+  border-radius: 28px 28px 0 0;
+}
+.simulator {
+  border-radius: 0 0 28px 28px;
+}
+.device > article > header {
+  background: var(--bg);
+  border: none;
+  padding: 10px 14px;
+}
+.scroll {
+  padding-inline: 16px;
+}
+.scroll .rows {
+  background: none;
+  padding: 0;
+}
+.scroll .group {
+  padding-inline: 0;
+}
+.filters {
+  display: flex;
+  gap: 5px;
+  margin-top: 10px;
+}
+.filters button {
+  min-height: 36px;
+  background: var(--card);
+  color: var(--dim);
+  font-size: 0.9em;
+  padding: 5px 10px;
+  border-radius: 9px;
+}
+.filters button[aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--soft);
+  font-weight: 600;
+}
+.plan .numbers {
+  margin: 4px 0;
+}
+.numbers b {
+  font-size: 1.08em;
+}
+.plan .status {
+  font-size: 0.86em;
+}
+@media (max-width: 760px) {
+  .device:has(.simulator) > article {
+    height: calc(100dvh - 88px);
+    border-radius: 0;
+  }
+  .simulator {
+    border-radius: 0;
+  }
+}
+@media (max-width: 360px) {
+  .trading-plan-scroll,
+  .scroll {
+    padding-inline: 10px;
+  }
+  .filters button {
+    padding: 4px 7px;
+  }
+  .device .simulator button {
+    padding: 0 3px;
+  }
+}
+.plan-sheet .oms-overview small.green,
+.numbers .green {
+  color: var(--green);
+}
+.numbers .red {
+  color: var(--red);
+}
+.plan-sheet .oms-overview small.amber {
+  color: var(--amber);
+}
+.plan-sheet .oms-overview button.liveprice:not([data-slot]) {
+  font-size: 0.89em;
+  color: var(--accent);
+}
+.plan-sheet .oms-overview button.verify:not([data-slot]) {
+  font-size: 0.84em;
+  color: var(--dim);
+}
+.plan-rule-evidence .plan-detail-card {
+  padding: 14px;
+}
+html:has(.mobile-app.big) {
+  font-size: 150%;
+}
+.device > article.big {
+  font-size: 22.5px;
+}
+/* Host only the original new-plan modules, leaving review and detail views alone. */
+[data-screen="edit"] .trading-full-header {
+  position: relative;
+  padding-right: 52px !important;
+}
+.edit-name {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.plan-editor {
+  --button: var(--brand);
+  overflow-wrap: anywhere;
+}
+.plan-editor #plan-symbol {
+  width: 100%;
+  min-width: 0;
+  background: var(--card);
+  text-align: left;
+}
+.plan-editor .plan-editor-module[data-module="add"] {
+  background: transparent;
+  border: 1px dashed var(--line);
+}
+.plan-editor [data-module="add"] .plan-editor-trigger {
+  opacity: 1;
+  color: var(--dim);
+}
+.plan-editor [data-module="add"] .plan-rule-copy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.plan-editor [data-module="add"] .trading-entry-chevron {
+  display: none;
+}
+.plan-editor [data-module="add"] small {
+  margin: 0;
+  font-size: 0.85em;
+}
+.plan-editor .trading-entry-chevron {
+  color: var(--dim);
+}
+.plan-editor .plan-rule-copy small {
+  white-space: pre-line;
+}
+.plan-editor .entry-editor .seg {
+  margin: 10px 0 0;
+}
+.plan-editor .entry-editor .seg button {
+  padding-inline: 0;
+}
+.plan-editor .entry-prices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.plan-editor .entry-prices .pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.plan-editor .entry-prices input {
+  width: 100%;
+  min-width: 0;
+  text-align: start;
+}
+.plan-editor .entry-editor .oms-parts {
+  margin: 0;
+}
+.plan-editor .entry-editor .oms-parts [role="group"] {
+  grid-template-columns: minmax(0, 1fr) 42px 56px 42px;
+}
+.plan-editor .entry-editor .oms-parts input {
+  max-width: 100%;
+}
+.plan-editor .entry-editor .chart-action,
+.plan-editor .trading-history summary,
+.draft-link {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--blue);
+}
+.plan-editor .entry-editor .chart-action {
+  justify-content: center;
+  padding-top: 6px;
+  font-size: 0.91em;
+}
+.plan-editor .entry-editor .entry-chart-meta {
+  color: var(--dim);
+}
+.plan-editor .trading-history {
+  border-top: 1px solid var(--line);
+  margin: 8px 0 -8px;
+}
+.plan-editor .trading-history summary {
+  flex-wrap: wrap;
+  color: var(--ink);
+}
+.plan-editor .trading-history summary small {
+  margin-left: auto;
+}
+.plan-editor .trading-history svg {
+  width: 16px;
+  height: 16px;
+  color: var(--dim);
+}
+.plan-editor .trading-history[open] summary svg {
+  transform: rotate(90deg);
+}
+.plan-editor .entry-name {
+  word-break: break-all;
+}
+.draft-link {
+  margin: 8px 0;
+}
+.draft-link b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 45%;
+}
+.big .plan-editor .plan-editor-scope {
+  grid-template-columns: 1fr;
+}
+.big .plan-editor #plan-symbol {
+  font-size: 1em;
+}
+.big .plan-editor .entry-editor .oms-parts [role="group"] {
+  grid-template-columns: 1fr 64px 1fr;
+}
+.big .plan-editor .entry-editor .oms-parts [role="group"] span {
+  grid-column: 1/-1;
+}
+.big .plan-editor .entry-prices {
+  grid-template-columns: 1fr;
+}
+.big .plan-editor .plan-editor-trigger .entry-method {
+  font-size: 0.74em;
+  max-width: 50%;
+}
+.plan-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dim);
+  font-size: 0.91em;
+}
+
+/* The same price columns appear on the plan row, detail and ticket list. */
+.price-group {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.price-group + .price-group {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+}
+.avgs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  line-height: 1.4;
+}
+.avgs > span {
+  display: grid;
+  gap: 2px;
+}
+.avgs > span:nth-child(2) {
+  text-align: center;
+}
+.avgs > span:last-child {
+  text-align: right;
+}
+.avgs small,
+.plan-sheet .oms-overview .avgs small {
+  font-size: 0.79em;
+  color: var(--dim);
+}
+.avgs b {
+  font-size: 0.96em;
+  font-weight: 560;
+  color: var(--ink);
+}
+.avgs .amber,
+.gap-note {
+  color: var(--amber);
+}
+.gap-note,
+.coverage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.86em;
+  margin-block: 5px;
+}
+.coverage {
+  color: var(--blue);
+  justify-content: flex-end;
+}
+.plan-sheet .oms-overview button.totals:not([data-slot]) {
+  display: block;
+  width: 100%;
+  padding: 12px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.plan-sheet .oms-overview .totals .row {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 0.85em;
+  min-height: 0;
+  padding: 0 0 9px;
+  color: var(--dim);
+  gap: 4px;
+}
+.totals .row b {
+  margin-left: auto;
+}
+.big .avgs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.big .avgs > span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+.plan .numbers {
+  margin: 3px 0 6px;
+}
+.plan .hint {
+  margin-top: 5px;
+}
+.totals .row b {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.totals .row svg {
+  color: var(--dim);
+}
+.plan {
+  padding-block: 9px;
+}
+.plan .numbers {
+  margin-block: 1px 4px;
+}
+.filters {
+  margin-top: 5px;
+}
+.scroll .group {
+  padding-top: 10px;
+}
+.plan .avgs {
+  line-height: 1.32;
+}
+
+/* Standalone host for the existing account label, menu rows and plan replay. */
+.device > article > header .trading-account-trigger {
+  min-width: 0;
+  width: auto;
+  flex: 1;
+  justify-content: start;
+  padding: 0 4px;
+}
+.trading-account-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.trading-account-trigger .trading-account-broker {
+  font-size: 1.25em;
+}
+.trading-account-login {
+  font-size: 0.78em;
+}
+.trading-account-tags [data-slot="badge"] {
+  font-size: 0.72em;
+}
+.trade-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--line);
+  padding-inline: 10px;
+}
+.trade-tabs button {
+  flex: 1;
+  min-height: 44px;
+  color: var(--dim);
+  font-size: 0.94em;
+}
+.trade-tabs [aria-current] {
+  color: var(--blue);
+  border-bottom: 2px solid var(--blue);
+  font-weight: 650;
+}
+.action-sheet {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  padding: 14px 16px max(22px, env(safe-area-inset-bottom));
+  border: 1px solid var(--line);
+  border-radius: 20px 20px 0 0;
+  color: var(--ink);
+  background: var(--bg);
+  overflow: auto;
+  max-width: 100vw;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.action-sheet[open] {
+  display: grid;
+  gap: 12px;
+}
+.action-sheet::backdrop {
+  background: #0007;
+}
+.action-sheet .row button {
+  width: 44px;
+  height: 44px;
+  color: var(--muted);
+}
+.action-sheet input {
+  text-align: start;
+  background: var(--card);
+  min-width: 0;
+  width: 100%;
+  padding: 12px;
+  border-radius: 12px;
+}
+.action-sheet .primary {
+  background: var(--brand);
+  color: white;
+  border-radius: 12px;
+  min-height: 48px;
+}
+.action-sheet p {
+  font-size: 0.94em;
+  color: var(--dim);
+}
+.action-sheet .trading-entry-row + .trading-entry-row {
+  border-top: 1px solid var(--line);
+}
+.action-sheet .trading-entry-copy strong {
+  font-size: 1.04em;
+}
+.action-sheet .trading-entry-copy small {
+  font-size: 0.86em;
+}
+.risk-actions :is(strong, .trading-entry-glyph) {
+  color: var(--red);
+}
+.plan-sheet .oms-overview .plan-replay button.plan-history-order {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.plan-replay .replay-summary {
+  background: var(--surface);
+}

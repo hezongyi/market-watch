@@ -110,7 +110,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   const [scale,setScale]=useState<ScaleIn | undefined>(composer?.scale??(pending?pendingScale(start.source?.spec):undefined));
   const [replacePortions,setReplacePortions]=useState(false);
   const [combine,setCombine]=useState(false);
-  const [untilFlat,setUntilFlat]=useState((!start.source && !start.join && !start.edit && !composer && account.until_flat_available===true) || start.source?.approved_spec?.management_end==="until_flat" || start.source?.spec.management_end==="until_flat");
+  const [untilFlat,setUntilFlat]=useState((!start.join && (!start.source || start.source.state==="expired") && account.identity.environment==="demo" && account.until_flat_available===true) || start.source?.approved_spec?.management_end==="until_flat" || start.source?.spec.management_end==="until_flat");
   const [hours,setHours]=useState(composer?.hours ?? "720");
   const [title,setTitle]=useState(composer?.title ?? "");
   const [recipe,setRecipe]=useState<Recipe>();
@@ -483,7 +483,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
   }
   const scaleEditor = scaleOrder &&
     (composer ? selected.length===1 || !!scaleTarget : !!scale || selected.length===1) &&
-    <ScaleInRules limits={{candle:account.candle_stop_v1,account:account.id,tick:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.tick_size,version:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.version??"",spread,deviation,loss,risk:budget}} source={ruleContext.source} key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
+    <ScaleInRules limits={{touch:account.touch_entry_v1,candle:account.candle_stop_v1,account:account.id,tick:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.tick_size,version:account.snapshot.instruments?.find(i=>i.symbol===scaleOrder.symbol)?.version??"",spread,deviation,loss,risk:budget}} source={ruleContext.source} key={`${scaleOrder.ticket}:${scaleVersion}`} order={scaleOrder} disabled={blocked}
       valueAtStart={scale} change={v=>{
         touch();
         if(recipe && (!v || !scale || v.unit!==scale.unit || v.protection!==scale.protection ||
@@ -494,7 +494,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
         {!host && <div className="trading-field-pair">
           <label>计划名称<Input maxLength={120} value={title} placeholder={first.symbol+" 持仓管理"} onChange={e=>setTitle(e.target.value)}/></label>
           {!untilFlat && <label>管理时长（小时）<Input type="number" min={1} max={8760} required value={hours} onChange={e=>setHours(e.target.value)}/></label>}</div>}
-        {account.identity.environment==="demo" && (!host || start.edit || savedRules) &&
+        {account.identity.environment==="demo" && (account.until_flat_available || untilFlat) && (!host || start.edit || savedRules) &&
           <RuleChoice checked={untilFlat} disabled={blocked} onChange={v=>{touch();setUntilFlat(v);}}>持续管理至全部平仓</RuleChoice>}
         {host?.state==="expired" && <p role="alert">到期后自动保护已停止。续管批准后，已满足的移保本或平仓规则可能立即执行。</p>}
         {host && !untilFlat && (host.approved_spec?.management_end==="until_flat" || host.state==="expired") &&

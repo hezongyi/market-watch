@@ -12,7 +12,7 @@ from test_trading_mcp import trading_client as trading_client
 
 def seed(db, count):
     snap = snapshot().model_dump(mode="json")
-    acct = m.Account(identity=snap["identity"], snapshot=snap, token_hash="sample", enabled=True)
+    acct = m.Account(identity=snap["identity"], snapshot=snap, observed_at=snap["captured_at"], token_hash="sample", enabled=True)
     db.add(acct)
     db.flush()
     for n in range(count + 2):
@@ -31,6 +31,9 @@ def seed(db, count):
         )
         db.add(p)
         db.flush()
+        if state == "completed":
+            db.add(m.Event(account_id=acct.id, plan_id=p.id, source_key=f"closed:{n}",
+                           kind="plan_completed", payload={"ticket": str(n)}))
         db.add(
             m.Revision(
                 account_id=acct.id,
@@ -42,6 +45,19 @@ def seed(db, count):
         )
     db.flush()
     return acct
+
+
+def test_plan_creation_time_survives_revision(database):
+    with database.begin() as db:
+        acct = seed(db, 1)
+        plan = db.query(m.Plan).filter_by(account_id=acct.id, state="draft").one()
+        first = db.get(m.Revision, (plan.id, 1))
+        first.created_at = 1700000000000
+        plan.version = 2
+        db.add(m.Revision(account_id=acct.id, plan_id=plan.id, version=2, digest="b" * 64,
+                          spec=first.spec, created_at=1700000100000))
+        db.flush()
+        assert workflow.page(db, acct)["plans"][0]["workflow"]["created_at"] == first.created_at
 
 
 @pytest.mark.parametrize("count", [20, 47, 500])
@@ -226,6 +242,9 @@ def test_unbounded_management_and_withdrawal(database):
             c["step_id"]: c["evidence"]["position_id"] for c in plan["conditions"]
         }
         candidate = prepare(db, acct, next_body, pid=q.plan_id, version=1)
+        w = workflow.read(db, acct, q.plan_id)[0]["workflow"]
+        assert (w["group"], w["active_version"], w["candidate_version"]) == ("watching", 1, 2)
+        assert {"review", "withdraw"} <= {a["action"] for a in w["actions"] if a["available"]}
         op = s.WorkflowControl(
             account_id=acct.id,
             plan_id=q.plan_id,
@@ -271,6 +290,7 @@ def test_issue_thresholds_and_recurrence(database):
         acct = seed(db, 2)
         pid = db.scalar(select(m.Plan.id).where(m.Plan.state == "active"))
         at = now_ms()
+        acct.observed_at = None
         cmd = m.Command(
             account_id=acct.id,
             plan_id=pid,
@@ -290,18 +310,19 @@ def test_issue_thresholds_and_recurrence(database):
             db.flush()
             return list(db.scalars(select(Notification).where(Notification.kind == "trading")))
 
-        for seconds, n in [(0, 0), (59, 0), (60, 1), (119, 1), (120, 2), (130, 2)]:
+        for seconds, n in [(0, 0), (59, 0), (60, 1), (179, 1), (180, 2), (190, 2)]:
             scan(db, acct, at + seconds * 1000)
             assert len(notices()) == n
         cmd.state = "rejected"
         db.flush()
-        scan(db, acct, at + 140000)
-        assert all(note.payload["resolved_at"] == at + 140000 for note in notices())
+        scan(db, acct, at + 200000)
+        assert sum(note.payload.get("resolved_at") == at + 200000 for note in notices()) == 2
+        assert [note.payload["title"] for note in notices() if not note.payload.get("resolved_at")] == ["计划需要处理"]
         cmd.state = "unknown"
-        cmd.updated_at = at + 150000
+        cmd.updated_at = at + 210000
         db.flush()
-        scan(db, acct, at + 210000)
-        assert len(notices()) == 3
+        scan(db, acct, at + 270000)
+        assert len(notices()) == 4
 
 
 def test_slow_account_isolated(monkeypatch):
@@ -435,6 +456,8 @@ def test_separate_protection_reference_levels():
     spec = dict(steps=steps)
     levels = workflow.upcoming(spec, facts, owned)
     assert [n["trigger_price"] for n in levels] == ["1.06406", "1.07500"]
+    remaining = workflow.upcoming(spec, facts, owned, {"protect_short"})
+    assert [n["step_id"] for n in remaining] == ["protect_long"]
     facts["short"]["anchor"]["risk_sl"] = None
     assert workflow.upcoming(spec, facts, owned)[0]["trigger_price"] is None
 
@@ -504,7 +527,8 @@ def test_fill_wins_against_reviewed_replacement(database, tmp_path):
         terminal.close()
 
 
-def test_expired_holdings_renewal_rejects_old_page(database, monkeypatch):
+@pytest.mark.parametrize("continuous", [False, True])
+def test_expired_holdings_renewal_rejects_old_page(database, monkeypatch, continuous):
     from alerts import storage
     from alerts.trading import management, service
     from alerts.trading import schemas as s
@@ -546,12 +570,22 @@ def test_expired_holdings_renewal_rejects_old_page(database, monkeypatch):
             c["step_id"]: c["evidence"]["position_id"] for c in first["conditions"]
         }
         body["expires_at"] = at + 3600000
+        if continuous:
+            body.update(management_end="until_flat", expires_at=None)
         renewal = prepare(db, acct, body, pid=q.plan_id, version=1)
         active = service.apply_plan(db, acct, renewal)
         assert active["state"] == "active" and active["approved_version"] == 2
         with pytest.raises(CapabilityError):
             service.control_plan(db, acct, old)
         assert active["workflow"]["positions"] == 2
+        if continuous:
+            assert active["approved_spec"]["expires_at"] is None
+            assert active["approved_spec"]["management_end"] == "until_flat"
+            at += 90 * 86400000
+            acct.observed_at = at
+            acct.snapshot = {**acct.snapshot, "captured_at": at}
+            management.tick(db, acct)
+            assert db.get(m.Plan, q.plan_id).state == "active"
         assert db.query(m.Assignment).filter_by(ended_at=None).count() == 2
         assert db.query(m.Command).count() == 0
 
@@ -609,10 +643,10 @@ def test_offline_short_window_and_transport_recovery(database, monkeypatch):
         assert len(sent) == 1
     with database.begin() as db:
         assert db.query(storage.Outbox).filter_by(status="cancelled").count() == 3
-        assert all(
-            n.payload.get("resolved_at") and n.ack_at is None
-            for n in db.query(storage.Notification)
-        )
+        notes = db.query(storage.Notification).all()
+        assert sum(bool(n.payload.get("resolved_at")) for n in notes) == 3
+        assert all(n.ack_at is None for n in notes)
+        assert [n.payload["title"] for n in notes if not n.payload.get("resolved_at")] == ["计划需要处理"]
 
 
 def test_notification_monitor_detects_all_trading_roles_stopped(database, monkeypatch):
@@ -753,3 +787,249 @@ def test_floor_raised_only_by_ready_v2_worker(database):
         role.value = dict(role.value, watermark={"workflow":2})
         actions.require_v2(db)
         assert marker.value["minimum"] == 2
+
+
+@pytest.mark.parametrize("state", ["expired", "transferred", "released", "completed", "unexpected"])
+def test_only_verified_closure_can_end(state):
+    plan = SimpleNamespace(state=state, version=1, approved_version=1)
+    assert workflow.classify(plan, {}, [], [], [], False, False)[0] == "processing"
+    if state != "completed":
+        return
+    for states, facts, positions, pending in [
+        (["rejected"], [], [], False), (["expired"], [], [], False),
+        (["unknown"], [], [], False), (["accepted"], [], [], False),
+        ([], [{"exit_interrupted": True}], [], False),
+        ([], [{"status": "needs_review"}], [], False),
+        ([], [{"quality_review": True}], [], False),
+        ([], [], [1], False), ([], [], [], True),
+    ]:
+        assert workflow.classify(plan, {}, states, facts, positions, pending, False, verified=True)[0] == "processing"
+    assert workflow.classify(plan, {}, [], [{"status": "observing"}], [], False, False, verified=True)[0] == "ended"
+
+
+@pytest.mark.parametrize("reason", ["BRIDGE_OFFLINE", "EA_ONLINE", "BROKER_ONLINE", "mt4_continuation",
+                                     "trading_management", "SNAPSHOT_STALE", "CHECK_PENDING", "SNAPSHOT_ERRORS",
+                                     "COMPLETE", "QUOTE_STALE", "FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING",
+                                     "EXECUTION_NOT_READY"])
+def test_watch_recovers_after_fresh_check(database, monkeypatch, reason):
+    from alerts.storage import now_ms
+    from alerts.trading import supervision, workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        at = now_ms()
+        def scan():
+            db.flush()
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]
+
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: reason)
+        assert scan()["phase"] == "unstable"
+        monkeypatch.setattr(supervision, "now_ms", lambda: at)
+        at += 100
+        supervision.record(db, plan)
+        monkeypatch.setattr(supervision, "unavailable", lambda *_: None)
+        assert scan()["phase"] == "recovering"
+        at += 100
+        supervision.record(db, plan, reason="MARKET_CLOSED")
+        assert scan()["phase"] == "recovering"
+        at += 100
+        supervision.record(db, plan)
+        assert scan()["group"] == "watching"
+        assert scan()["watch_gap"] is None
+        assert db.query(m.Command).count() == 0
+        assert any(e.payload.get("gap", {}).get("reason") == reason for e in
+                   db.query(m.Event).filter_by(kind="workflow_recovered", plan_id=plan.id))
+
+
+def test_non_connection_interruption_survives_reconnect_until_review(database):
+    from alerts.storage import Notification, now_ms
+    from alerts.trading import schemas, workflow_actions, workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        at = now_ms()
+
+        def view():
+            db.flush()
+            return workflow.read(db, acct, plan.id)[0]["workflow"]
+
+        def scan():
+            workflow_issues.scan(db, acct, now_ms())
+            return view()
+
+        assert view()["group"] == "watching"
+        rev = db.get(m.Revision, (plan.id, 1))
+        rev.approved_at = at - 60000
+        assert view()["reason_code"] == "CHECK_PENDING"
+        rev.approved_at = at
+        acct.enabled = False
+        assert scan()["phase"] == "interrupted"
+        acct.enabled = True
+        recovered = scan()
+        assert recovered["phase"] == "gap_review"
+        assert scan()["group"] == "processing"
+        assert db.query(Notification).count() == 2  # disabled, then review required
+        q = schemas.WorkflowControl(account_id=acct.id, plan_id=plan.id, control="review_gap",
+            gap_id=recovered["watch_gap"]["id"], idempotency_key="review", control_seq=0,
+            approved_version=1, version=1)
+        acct.enabled = False
+        scan()
+        acct.enabled = True
+        again = scan()
+        with pytest.raises(CapabilityError):
+            workflow_actions.change(db, acct, q)
+        workflow_actions.change(db, acct, q.model_copy(update={"gap_id": again["watch_gap"]["id"]}))
+        assert scan()["group"] == "watching"
+        assert db.query(m.Command).count() == 0
+        assert plan.state == "active"
+
+
+def test_expiry_history_is_bounded_and_disabled_account_skips_replay(database, monkeypatch):
+    from alerts.trading import workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        plan.state = "expired"
+        for i in range(100):
+            db.add(m.Event(account_id=acct.id, plan_id=plan.id, source_key=f"expiry:{i}",
+                           observed_at=i + 1, kind="plan_expired",
+                           payload={"reason": "entry_deadline" if i == 99 else "user_cancelled"}))
+        db.flush()
+        seen = []
+        original = workflow.outcome_code
+
+        def count(kind, payload):
+            seen.append(kind)
+            return original(kind, payload)
+
+        monkeypatch.setattr(workflow, "outcome_code", count)
+        w = workflow.read(db, acct, plan.id)[0]["workflow"]
+        assert seen == ["plan_expired"]
+        assert (w["group"], w["outcome_code"]) == ("processing", "unfilled")
+        acct.enabled = False
+        workflow_issues.scan(db, acct, acct.observed_at)
+        assert seen == ["plan_expired"]
+
+
+@pytest.mark.parametrize("outage_ms", [1000, 30000, 130000, 180000, 400000])
+def test_broker_reconnect_does_not_create_review(database, monkeypatch, outage_ms):
+    from alerts.storage import Notification, now_ms
+    from alerts.trading import supervision, workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        at = now_ms()
+        rev = db.get(m.Revision, (plan.id, 1))
+        rev.spec = dict(rev.spec, expires_at=at + 300000)
+        monkeypatch.setattr(supervision, "now_ms", lambda: at)
+
+        def scan(online):
+            acct.observed_at = at
+            acct.snapshot = dict(acct.snapshot, broker_online=online, captured_at=at)
+            db.flush()
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]
+
+        assert scan(False)["phase"] == "unstable"
+        at += outage_ms
+        result = scan(False)
+        if outage_ms < 300000:
+            assert result["phase"] == ("unstable" if outage_ms < 30000 else
+                                       "recovering" if outage_ms < 180000 else "interrupted")
+            assert result["group"] == ("watching" if outage_ms < 180000 else "processing")
+        at += 10
+        supervision.record(db, plan)
+        if outage_ms >= 300000:
+            assert scan(True)["reason_code"] == "MANAGEMENT_DUE"
+            assert scan(True)["group"] == "processing"
+            return
+        assert scan(True)["phase"] == ("interrupted" if outage_ms >= 180000 else "recovering")
+        at += 6000
+        supervision.record(db, plan)
+        result = scan(True)
+        assert result["group"] == "watching", (result["phase"], result["reason_code"], result["watch_gap"])
+        assert scan(True)["watch_gap"] is None
+        assert db.query(Notification).count() == int(outage_ms >= 180000)
+        assert db.query(m.Event).filter_by(kind="workflow_recovered", plan_id=plan.id).count() == 1
+        assert db.query(m.Command).count() == 0
+
+
+def test_verified_retry_only_resolves_linked_failures():
+    def cmd(key, state, verified=False, version=1):
+        return SimpleNamespace(id=key, version=version, state=state, payload={"action": "open"},
+                               result={"broker_verified": verified})
+
+    failures = [cmd("a", "expired"), cmd("b", "rejected"), cmd("other", "expired")]
+    links = {"c": "b", "b": "a"}
+    for last in (cmd("c", "unknown"), cmd("c", "succeeded"), cmd("c", "succeeded", True, 2)):
+        assert not workflow.resolved_failures([*failures, last], links)
+    assert workflow.resolved_failures([*failures, cmd("c", "succeeded", True)], links) == {"a", "b"}
+
+
+def test_guard_wait_and_transfer_do_not_hide_risk():
+    plan = SimpleNamespace(state="active", approved_version=1, version=2)
+    for code, expected in [("DEPENDENCY_PENDING", "watching"), ("POSITION_CHANGED", "processing")]:
+        assert workflow.classify(plan, {}, [], [{"guard_waiting": code}], [], False, False)[0] == expected
+    plan.state = "transferred"
+    for commands, positions, pending in [(["unknown"], [], False), ([], [1], False), ([], [], True)]:
+        assert workflow.classify(plan, {}, commands, [], positions, pending, False, settled=True)[0] == "processing"
+
+
+def test_flapping_before_evaluation_keeps_original_outage(database):
+    from alerts.storage import Notification, now_ms
+    from alerts.trading import workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        rev = db.get(m.Revision, (plan.id, 1))
+        rev.spec = dict(rev.spec, expires_at=None)
+        start = now_ms()
+
+        def scan(offset, online):
+            at = start + offset
+            acct.observed_at = at
+            acct.snapshot = dict(acct.snapshot, captured_at=at, broker_online=online)
+            from alerts.storage import Preference
+            from alerts.trading.supervision import key
+            db.merge(Preference(key=key(plan), value=dict(last_checked_at=at, reason="MARKET_CLOSED")))
+            db.flush()
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]
+
+        assert scan(0, False)["phase"] == "unstable"
+        assert scan(170000, True)["phase"] == "recovering"
+        assert scan(180000, False)["phase"] == "interrupted"
+        assert scan(190000, True)["group"] == "processing"
+        assert scan(200000, False)["watch_gap"]["since"] == start
+        assert db.query(Notification).count() == 1
+        assert db.query(m.Command).count() == 0
+
+
+def test_old_snapshot_and_missing_inspector_do_not_hide_failure(database):
+    from alerts.storage import now_ms
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        at = now_ms()
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        acct.observed_at = at - 300000
+        assert workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]["group"] == "processing"
+        acct.observed_at = at
+        acct.snapshot = dict(acct.snapshot, broker_online=False)
+        assert workflow.read(db, acct, plan.id)[0]["workflow"]["group"] == "processing"
+
+
+def test_system_pause_with_position_requires_attention():
+    plan = SimpleNamespace(state="paused_entries", approved_version=1, version=1)
+    spec = {"steps": [{"module": "exit"}]}
+    assert workflow.classify(plan, spec, [], [], [1], False, False)[0] == "processing"
+    assert workflow.classify(plan, spec, [], [], [1], False, False, manual_pause=True)[0] == "watching"
