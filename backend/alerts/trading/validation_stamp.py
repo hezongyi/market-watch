@@ -46,6 +46,7 @@ def validation_guard(db, acct):
                 for k in (
                     "instruments",
                     "broker_halts",
+                    "gateway_workflow",
                     "reconcile_next_snapshot",
                     "errors",
                     "ea_build",
