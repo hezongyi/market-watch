@@ -1,0 +1,67 @@
+"""Compare economic state for read-only OMS validation, never for order execution."""
+
+from sqlalchemy import select
+
+from . import models as m
+from .domain import ACTIVE, digest, order_hash
+
+
+def validation_guard(db, acct):
+    snap = acct.snapshot
+    plan = m.Plan
+    assignment = m.Assignment
+    command = m.Command
+    control = m.PlanControl
+    plans = (
+        select(
+            plan.id,
+            plan.version,
+            plan.approved_version,
+            plan.state,
+            control.sequence,
+            control.facts["scope_version"].as_integer(),
+        )
+        .outerjoin(control, control.plan_id == plan.id)
+        .where(plan.account_id == acct.id, plan.state != "archived")
+    )
+    owners = select(
+        assignment.position_id, assignment.generation, assignment.plan_id, assignment.version
+    ).where(assignment.account_id == acct.id, assignment.ended_at.is_(None))
+    pending = select(command.id, command.state, command.updated_at).where(
+        command.account_id == acct.id, command.state.in_(ACTIVE)
+    )
+    # Use the same ticket identity as order edits, plus terms affecting validation.
+    orders = sorted(
+        (order_hash(o), o.get("gtc"), o.get("expiration"), o.get("swap"), o.get("commission"))
+        for o in snap.get("orders", [])
+    )
+    return digest(
+        [
+            acct.id,
+            acct.generation,
+            acct.enabled,
+            {k: v for k, v in snap.items() if k.endswith(("_v1", "_v2"))},
+            [
+                snap.get(k)
+                for k in (
+                    "instruments",
+                    "broker_halts",
+                    "reconcile_next_snapshot",
+                    "errors",
+                    "ea_build",
+                    "agent_build",
+                    "closed_net",
+                    "balance",
+                    "broker_credit",
+                    "trading_allowed",
+                    "complete",
+                    "ea_online",
+                    "broker_online",
+                )
+            ],
+            orders,
+            sorted(tuple(row) for row in db.execute(plans)),
+            sorted(tuple(row) for row in db.execute(owners)),
+            sorted(tuple(row) for row in db.execute(pending)),
+        ]
+    )

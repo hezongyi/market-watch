@@ -34,6 +34,23 @@ def stamp(acct):
     )
 
 
+def compatible(db, acct, snapshot):
+    from ..trading.validation_stamp import validation_guard
+
+    previous = snapshot.model_dump(exclude={"guard"})
+    current = stamp(acct)
+    if not snapshot.guard:
+        return previous == current
+    if previous != current and not (
+        snapshot.generation == acct.generation
+        and snapshot.sequence < acct.sequence
+        and current["captured_at"] is not None
+        and 0 <= current["captured_at"] - snapshot.captured_at <= 30000
+    ):
+        return False
+    return snapshot.guard == validation_guard(db, acct)
+
+
 def inspect(db, acct, row, spec, at):
     snap = acct.snapshot
     blockers_now = list(blockers(acct, at))
@@ -155,7 +172,7 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
             not row
             or q.version != row.approved_version
             or not q.snapshot
-            or q.snapshot.model_dump() != stamp(acct)
+            or not compatible(db, acct, q.snapshot)
         ):
             fail("VERSION_CONFLICT", "当前快照或生效版本已变化，请刷新")
     check = inspect(db, acct, row, spec, at)

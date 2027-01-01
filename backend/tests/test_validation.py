@@ -321,9 +321,83 @@ def test_joint_partial_batch_cannot_prove_competition():
     from alerts.simulation.joint import fixture, full_entry
 
     member = fixture()["members"][0]
-    orders = [
-        dict(ticket=str(i), status="pending", lots="0.01", symbol="EURUSD") for i in range(3)
-    ]
+    orders = [dict(ticket=str(i), status="pending", lots="0.01", symbol="EURUSD") for i in range(3)]
     assert full_entry(member, orders)
     assert not full_entry(member, orders[:-1])
     assert not full_entry(member, [])
+
+
+def test_snapshot_refresh_requires_same_management_and_ticket_state():
+    from alerts.simulation.freeze import compatible, stamp
+    from alerts.simulation.jobs import Stamp
+    from alerts.trading import models as m
+    from alerts.trading.validation_stamp import validation_guard
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    engine = create_engine("sqlite://")
+    for table in (m.Plan, m.PlanControl, m.Assignment, m.Command):
+        table.__table__.create(engine)
+    order = dict(
+        ticket="one",
+        symbol="EURUSD",
+        order_type="buy",
+        lots="0.01",
+        open_price="1.10",
+        sl="1.09",
+        tp="1.12",
+        status="position",
+        broker_time="1",
+    )
+    acct = m.Account(
+        id="isolated",
+        enabled=True,
+        sequence=4,
+        generation=2,
+        snapshot=dict(captured_at=5000, orders=[order]),
+    )
+    with Session(engine) as db:
+        db.add(m.Plan(id="plan", account_id=acct.id, state="active", version=2, approved_version=1))
+        control = m.PlanControl(account_id=acct.id, plan_id="plan", sequence=1, facts={})
+        db.add(control)
+        exact = Stamp(**stamp(acct))
+        guarded = Stamp(**stamp(acct), guard=validation_guard(db, acct))
+        acct.sequence += 1
+        acct.snapshot.update(captured_at=6000, quotes={"EURUSD": {"bid": "1.101"}})
+        order["profit"] = "1"
+        assert not compatible(db, acct, exact)
+        assert compatible(db, acct, guarded)
+        for key in ("ticket", "lots", "sl", "tp", "status"):
+            prior = order[key]
+            order[key] = "changed"
+            assert not compatible(db, acct, guarded)
+            order[key] = prior
+        for key, value in (
+            ("instruments", [{"stop_distance": "1", "trade_allowed": False}]),
+            ("broker_halts", ["EURUSD"]),
+            ("pending_gtc_v1", True),
+            ("reconcile_next_snapshot", True),
+        ):
+            acct.snapshot[key] = value
+            assert not compatible(db, acct, guarded)
+            del acct.snapshot[key]
+        control.facts = {"scope_version": 2}
+        assert not compatible(db, acct, guarded)
+        control.facts = {}
+        control.sequence += 1
+        assert not compatible(db, acct, guarded)
+        control.sequence -= 1
+        assert compatible(db, acct, guarded)
+        acct.generation += 1
+        assert not compatible(db, acct, guarded)
+        acct.generation -= 1
+        acct.snapshot["captured_at"] = 35001
+        assert not compatible(db, acct, guarded)
+        acct.snapshot["captured_at"] = 7000
+        db.add(
+            m.Assignment(
+                account_id=acct.id, position_id="pos", generation=1, plan_id="plan", version=1
+            )
+        )
+        assert not compatible(db, acct, guarded)
+    engine.dispose()

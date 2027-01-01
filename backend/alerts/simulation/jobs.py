@@ -36,6 +36,9 @@ class Stamp(Input):
     generation: int
     sequence: int
     captured_at: int
+    guard: str | None = Field(
+        None, pattern="^[a-f0-9]{64}$", exclude_if=lambda value: value is None
+    )
 
 
 class Request(Input):
