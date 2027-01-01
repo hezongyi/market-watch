@@ -44,7 +44,7 @@ def capture_candidate(db, row, version, data):
     data["excluded_pending"] = sum(o["status"] == "pending" for o in data["current"]["orders"])
 
 
-def apply_candidate(db, data):
+def preview_candidate(db, data):
     if db.get_bind().dialect.name != "sqlite" or not db.info.get("simulation_feed"):
         raise RuntimeError("Sandbox required")
     acct = service.account(db, ACCOUNT)
@@ -64,16 +64,17 @@ def apply_candidate(db, data):
     review = service.preview(db, acct, plan)
     if review["issues"] or not review.get("watch_protection"):
         fail("REVIEW_CHANGED", "候选保护无法通过副本审阅")
-    service.apply_plan(
-        db,
-        acct,
-        s.ApplyPlan(
-            account_id=ACCOUNT,
-            plan_id=plan.id,
-            version=plan.version,
-            approved_version=plan.approved_version,
-            digest=draft.digest,
-            review_digest=review["review_digest"],
-            idempotency_key="simulate-apply",
-        ),
+    return s.ApplyPlan(
+        account_id=ACCOUNT,
+        plan_id=plan.id,
+        version=plan.version,
+        approved_version=plan.approved_version,
+        digest=draft.digest,
+        review_digest=review["review_digest"],
+        idempotency_key="simulate-apply",
     )
+
+
+def apply_candidate(db, data):
+    request = preview_candidate(db, data)
+    service.apply_plan(db, service.account(db, ACCOUNT), request)

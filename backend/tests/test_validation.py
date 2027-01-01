@@ -299,7 +299,8 @@ def test_joint_competition_and_gap_are_separate():
     report = execute({"action": "joint_fixture"})
     assert exit_code(report) == 1, report.get("error")
     cases = {c["code"]: c for c in report["cases"]}
-    assert cases["L04"]["outcome"] == "passed"
+    assert cases["L04"]["outcome"] == "unknown"
+    assert "仅 4 份" in cases["L04"]["reason"]
     assert cases["L05"]["outcome"] == "passed"
     assert cases["L07"]["outcome"] == "failed"
     rolled = cases["L04"]["evidence"][1]

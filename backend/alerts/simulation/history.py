@@ -91,10 +91,23 @@ def freeze_replay(db, acct, q):
     plan = db.get(m.Plan, q.plan_id)
     if not plan or plan.account_id != acct.id:
         fail("NOT_FOUND", "计划不可用")
-    rev = db.get(m.Revision, (q.plan_id, q.version or plan.approved_version or plan.version))
-    if not rev or rev.account_id != acct.id:
+    rev = (
+        db.get(m.Revision, (q.plan_id, q.version))
+        if q.version
+        else db.scalar(
+            select(m.Revision)
+            .where(
+                m.Revision.account_id == acct.id,
+                m.Revision.plan_id == q.plan_id,
+                m.Revision.approved_at < q.to_ms,
+            )
+            .order_by(m.Revision.approved_at.desc(), m.Revision.version.desc())
+            .limit(1)
+        )
+    )
+    if (q.version and not rev) or (rev and rev.account_id != acct.id):
         fail("NOT_FOUND", "修订不可用")
-    step = next(iter(rev.spec.get("steps", [])), {})
+    step = next(iter(rev.spec.get("steps", [])), {}) if rev else {}
     symbol = step.get("intent", {}).get("symbol")
     data = dict(
         plan_id=plan.id,
@@ -205,11 +218,17 @@ def recorded(db, acct, plan, left, right):
     ).all()
     assignments = db.execute(
         select(
-            m.Assignment.position_id,
+            m.Position.ticket,
             m.Assignment.version,
             m.Assignment.started_at,
             m.Assignment.ended_at,
-        ).where(
+        )
+        .join(
+            m.Position,
+            (m.Position.id == m.Assignment.position_id)
+            & (m.Position.account_id == m.Assignment.account_id),
+        )
+        .where(
             m.Assignment.account_id == acct.id,
             m.Assignment.plan_id == plan.id,
             m.Assignment.started_at < right,
@@ -248,7 +267,7 @@ def recorded(db, acct, plan, left, right):
                 price=command.get("price") if cmd else None,
                 code=payload.get("code") or result.get("code"),
                 verified=result.get("broker_verified") is True,
-                ticket=tickets.setdefault(ticket, len(tickets) + 1) if ticket else None,
+                ticket=tickets.setdefault(str(ticket), len(tickets) + 1) if ticket else None,
                 status=order.get("status"),
                 fill=order.get("open_price"),
                 lots=order.get("lots"),
@@ -270,8 +289,13 @@ def recorded(db, acct, plan, left, right):
         records=entries,
         versions=[dict(version=v, approved_at=t) for v, t in versions],
         assignments=[
-            dict(version=v, started_at=a, ended_at=b if b and b < right else None)
-            for _, v, a, b in assignments
+            dict(
+                ticket=tickets.get(str(ticket)),
+                version=v,
+                started_at=a,
+                ended_at=b if b and b < right else None,
+            )
+            for ticket, v, a, b in assignments
         ],
     )
 
@@ -322,7 +346,9 @@ def diagnose(records, assignments):
         return "failed", "存在明确拒绝，请查看对应原指令与回执"
     if "broker_entry_filled" in kinds:
         if any(
-            a["version"] == r.get("version")
+            r.get("ticket")
+            and a.get("ticket") == r["ticket"]
+            and a["version"] == r.get("version")
             and a["started_at"] <= r["at"]
             and (not a["ended_at"] or a["ended_at"] > r["at"])
             for r in records

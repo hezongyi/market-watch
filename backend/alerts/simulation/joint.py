@@ -199,6 +199,8 @@ def exercise(run, markets, members, code, trace, *, gap=False):
         return "failed", "总风险超限、未决或存在无归属票据"
     if not orders:
         return "not_triggered", "未产生可核对的挂单或持仓"
+    pending = {o["ticket"]: o["plan_id"] for o in orders if o["status"] == "pending"}
+    participants = set(pending.values())
     # All instruments receive their clock event before any scheduler tick.
     for _ in range(60):
         run.tape.advance(run.tape.at + 60000)
@@ -312,6 +314,16 @@ def exercise(run, markets, members, code, trace, *, gap=False):
         if len({o["plan_id"] for o in held}) < 2:
             return "unknown", "缺少第二计划的持仓保护证据"
         return "passed", "未决时暂停新派发，原回执恢复后逐票核实保护"
+    if len(participants) < 2:
+        return "not_triggered", "起点不足两份计划同时在挂，未证明额度竞争"
+    if len(participants) != len(members) or participants != set(trace[0]["plans"]):
+        return (
+            "unknown",
+            f"{len(members)} 份计划中仅 {len(participants)} 份有起始挂单，缺其余计划竞争或阻断证据",
+        )
+    fills = {o["ticket"]: o["plan_id"] for o in held if o["ticket"] in pending}
+    if fills != pending:
+        return "unknown", "起始挂单未全部形成可核对的原计划持仓"
     return "passed", f"{len(members)} 份计划共用账户，逐票归属核实，风险 {risk} USD"
 
 

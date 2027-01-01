@@ -341,19 +341,28 @@ def protection_failure(run, result, orders, first, pending):
 
 def stale_candidate(run, result):
     from ..capabilities.context import CapabilityError
-    from .candidate import apply_candidate
+    from ..trading import service
+    from .candidate import preview_candidate
+    from .example import ACCOUNT
 
     if not run.data.get("candidate"):
         return result("excluded", "仅在候选保护审阅时适用")
     initial = next((o for o in run.trace[0]["orders"] if o["status"] == "position"), None)
     if not initial:
         return result("unknown", "没有可核对的候选持仓")
+    try:
+        with run.factory.begin() as db:
+            original = preview_candidate(db, run.data)
+    except CapabilityError as e:
+        return result("unknown", "初始候选无法审阅 · " + e.code)
     manual_close(run, initial)
     run.record()
     event(run, "审阅后外部平仓，保护范围变化")
     try:
         with run.factory.begin() as db:
-            apply_candidate(db, run.data)
+            service.apply_plan(db, service.account(db, ACCOUNT), original)
     except CapabilityError as e:
+        if e.code not in {"REVIEW_CHANGED", "POSITION_CHANGED", "MANAGEMENT_CONFLICT"}:
+            return result("unknown", "未证明原审阅范围失效 · " + e.code)
         return result("passed", "过时候选未生效 · " + e.code)
     return result("failed", "过时的保护范围仍被批准")
