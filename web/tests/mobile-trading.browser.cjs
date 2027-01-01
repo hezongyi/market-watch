@@ -889,16 +889,10 @@ const server = http.createServer(async (req, res) => {
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    const card=trade.locator('[data-trading-group=watch] .oms-ticket-card');
    for(const text of ['1.06239','1.06425','1.05890','2.70 USD','1.06270'])await expect(card).toContainText(text);
-   await expect(trade.locator('.watch-health')).toContainText('未配置');
-   const summary=trade.locator(".watch-health summary");
-   await summary.click();
-   await expect(trade.locator(".watch-health > div")).toHaveCount(4);
-   await expect(trade.locator(".watch-quotes")).toContainText("EURUSD · 市场休市");
-   await expect(trade.locator(".watch-health summary b")).toHaveCSS("font-weight","560");
-   await expect(trade.locator(".watch-health > div span").first()).toHaveCSS("font-weight","560");
-   await expect(trade.locator(".watch-health footer")).toBeVisible();
-   await summary.click();
-   await expect(trade.locator(".watch-health footer")).toBeHidden();
+   await expect(trade.locator('.watch-health,.watch-issue')).toHaveCount(0);
+   const prices=card.locator('.watch-prices').first().locator(':scope > span');
+   await expect(prices.nth(1)).toHaveCSS('text-align','center');
+   await expect(prices.last()).toHaveCSS('text-align','end');
    for(const name of ['持仓','挂单','全部']){
      await trade.locator('.watch-filters').getByRole('button',{name,exact:true}).click();
      await expect(card).toHaveCount(1);
@@ -981,11 +975,9 @@ const server = http.createServer(async (req, res) => {
      if(phase!=='halted')delete account.snapshot.quotes.EURUSD;
      await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
      await trade.getByRole('tab',{name:'计划',exact:true}).click();
-     const health=trade.locator('.watch-health');
-     await health.locator('summary').click();
-     await expect(health.locator('.watch-quotes')).toContainText(expected);
-     if(phase==='halted')await expect(health.locator('summary')).toContainText(expected);
-     if(phase==='waiting')await expect(health).toContainText('节假日日历限流');
+     await expect(trade.locator('.trading-plan-row').first()).toBeVisible();
+     if(phase==='halted'||phase==='expected')await expect(trade.locator('.watch-issue').first()).toContainText(expected);
+     else await expect(trade.locator('.watch-issue')).toHaveCount(0);
    }
    assert.deepEqual(errors,[]);
    // A slow detail read must not insert duplicate rows while verification expires.
@@ -1009,12 +1001,12 @@ const server = http.createServer(async (req, res) => {
      active.workflow.watch_verified_at=Date.now();
      account.snapshot.broker_online=false;
    } finally { release(); }
-   await expect(trade.locator('.watch-health summary')).toContainText('桥接离线',{timeout:15000});
+   await expect(trade.getByText(/桥接离线/).first()).toBeVisible({timeout:15000});
    account.snapshot.broker_online=true;
    active.workflow.watch_verified_at=Date.now();
    account.snapshot.quotes.EURUSD.observed_at=Date.now();
    account.watch_health.worker=Date.now();
-   await expect(trade.locator('.watch-health summary')).toContainText('值守正常',{timeout:15000});
+   await expect(trade.getByText(/桥接离线/)).toHaveCount(0,{timeout:15000});
    await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
    assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
    assert.deepEqual(errors,[]);

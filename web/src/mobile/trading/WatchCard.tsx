@@ -1,6 +1,6 @@
 import {planPresentation} from "./planPresentation";
-import { Bell, Radio, ChevronDown, ShieldCheck } from "lucide-react";
-import { displayOffset, displayTime } from "../displayTime";
+import { ShieldCheck } from "lucide-react";
+import { displayTime } from "../displayTime";
 import { decimalPlaces, money, price } from "./format";
 import { fresh, distanceSize, distanceUnit } from "./directOpenSizing";
 import { pnlDecimal, summarizePnl } from "./orderPnl";
@@ -20,54 +20,31 @@ export function notificationStatus(account:Account) {
   return h?.notifications==="delivery_error"?"最近投递失败":h?.notifications==="phone_topic_missing"?"未配置":h?.notifications==="phone_delivery_disabled"?"已关闭":
     h?.notifications==="configured"&&recent(h.checked_at,90000)?"已配置 · 设备实收待核实":"投递状态待核实";
 }
-export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
-  const s=account.snapshot,h=account.watch_health;
-  const plans=account.plans.filter(p=>p.workflow?.running||p.workflow?.position_conflict||p.workflow?.watch_orders?.length);
-  const bridge=!stale&&recent(s.captured_at)&&s.ea_online&&s.broker_online;
-  const symbols=new Set(plans.flatMap(p=>p.approved_spec?.steps.map(v=>v.intent.symbol)??[]));
+export function watchIssue(account:Account, plan:Plan, stale:boolean) {
+  const snapshot=account.snapshot;
   const now=Date.now();
-  const calendar=h?.market;
-  const quotes=[...symbols].map(symbol=>{
-    const session=calendar?.states[symbol];
-    const phase=session?.until && session.until<=now?"waiting":session?.phase;
-    const quote=s.quotes?.[symbol];
-    const label=phase==="halted"?"券商限制待核对":!bridge?"报价待核实":phase==="closed"?"市场休市":fresh(quote,now)?"更新正常":
-      (phase==="open"||phase==="expected")?"行情异常":"等待报价";
-    return {symbol,label,at:quote?.observed_at};
-  });
-  const worker=recent(h?.worker);
-  const interrupted=plans.some(p=>p.workflow?.interruption||p.workflow?.minute_backlog);
-  const offline=!s.ea_online||!s.broker_online;
-  const waiting=quotes.filter(q=>q.label!=="更新正常");
-  const market=!!quotes.length&&!waiting.length&&!interrupted;
-  const halted=waiting.some(q=>q.label==="券商限制待核对");
-  const label=halted?"券商限制待核对":offline?"桥接离线":!bridge?"快照待核实":interrupted?"值守受阻":
-    !quotes.length?"暂无值守品种":waiting.length===0?"更新正常":
-    waiting.length===quotes.length&&waiting.every(q=>q.label==="市场休市")?"市场休市":
-    waiting.some(q=>q.label==="行情异常")?"行情异常":
-    waiting.every(q=>q.label==="等待报价")?"等待报价":"部分品种休市";
-  const closed=label==="市场休市";
-  const verified=bridge&&s.complete&&!account.unknown_commands?.length&&plans.every(p=>!p.workflow?.position_conflict&&p.workflow?.watch_reliable&&recent(p.workflow.watch_verified_at)&&!Number(p.workflow.in_flight_lots));
-  const confirmed=bridge&&worker&&verified&&!account.page?.group_cursors?.watching;
-  const ready=confirmed&&(market||closed);
-  const headline=halted?"券商限制待核对":offline?"桥接离线":interrupted?"值守受阻":label==="行情异常"?"行情异常":
-    !confirmed?"部分待核实":ready?(closed?"休市值守":"值守正常"):label;
-  return <details className="watch-health">
-    <summary className={ready?"trade-gain":""}><Radio size={17}/><b>OMS {headline}</b><span>{s.captured_at?elapsed(s.captured_at)+"快照":"暂无快照"}</span><ChevronDown size={15}/></summary>
-    <div>账户桥接<span>{offline?"离线":bridge?"在线":"待核实"}</span></div>
-    <div>执行进程<span>{worker?"巡检完成 · "+elapsed(h!.worker!):"尚未核实"}</span></div>
-    <div>行情<span>{label}</span></div>
-    <div>订单核对<span>{verified?"已加载计划已核对":"待核对"}</span></div>
-    {!!waiting.length&&<section className="watch-quotes">
-      {waiting.map(q=><small key={q.symbol}>{q.symbol} · {q.label} · {q.at?"最后报价 "+displayTime(q.at,true):"暂无报价"}</small>)}
-      {waiting.some(q=>q.label==="等待报价")&&<small>
-        {calendar?.calendar==="limited"?"节假日日历限流":calendar?.calendar==="current"?"未确认休市":"节假日日历不可用"}
-        {calendar?.retry_at && calendar.retry_at>now?" · "+displayTime(calendar.retry_at,true)+" 后重试":""}
-      </small>}
-    </section>}
-    <footer><Bell size={15}/>执行通知 · {notificationStatus(account)}</footer>
-    <small>{displayOffset()} · 通道配置仅表示已设置，不能证明手机已收到通知。</small>
-  </details>;
+  const symbols=new Set(plan.approved_spec?.steps.map(step=>step.intent.symbol) ?? []);
+  const issues:string[]=[];
+  if(plan.workflow?.interruption) issues.push("值守受阻");
+  for(const symbol of symbols) {
+    const session=account.watch_health?.market?.states[symbol];
+    if(session?.until && session.until<=now) continue;
+    if(session?.phase==="halted") issues.push(symbol+" · 券商限制待核对");
+    else if(!stale && snapshot.ea_online && snapshot.broker_online && recent(snapshot.captured_at) &&
+      (session?.phase==="open" || session?.phase==="expected") && !fresh(snapshot.quotes?.[symbol],now))
+      issues.push(symbol+" · 行情异常");
+  }
+  return issues.join(" · ");
+}
+
+export function WatchWarnings({account}:{account:Account}) {
+  const s=account.snapshot;
+  const issues=[];
+  if(!s.ea_online || !s.broker_online) issues.push("桥接离线");
+  if(!s.complete) issues.push("订单快照不完整");
+  if(!recent(account.watch_health?.worker)) issues.push("执行进程待核实");
+  if(account.watch_health?.notifications==="delivery_error") issues.push("执行通知投递失败");
+  return issues.length ? <p className="trading-notice" role="status">{issues.join(" · ")}</p> : null;
 }
 
 export function watchCurrent(plan:Plan,stale:boolean) {
