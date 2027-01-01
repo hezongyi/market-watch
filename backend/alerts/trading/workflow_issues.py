@@ -50,7 +50,7 @@ def unresolved():
 REMIND_MS = 30 * 60_000
 
 
-def touch_notice(db, acct, plans, specs, title, message, *, key, reason, at, severity="warning"):
+def touch_notice(db, acct, plans, specs, title, message, *, key, reason, at, severity="warning", gaps=None):
     """One persisted notification per incident, with per-plan audit evidence."""
     from ..notification_transport import phone_reason
 
@@ -62,7 +62,8 @@ def touch_notice(db, acct, plans, specs, title, message, *, key, reason, at, sev
     unavailable = phone_reason(db) if external else "not_requested"
     for idx, pid in enumerate(plans):
         event(db, acct, "workflow_recovered" if reason == "touch_recovered" else "workflow_issue",
-              dict(reason=reason, notice=ident, plans=plans, message=message, observed_at=at),
+              dict(reason=reason, notice=ident, plans=plans, message=message, observed_at=at,
+                   **({"gap": gaps[pid]} if gaps else {})),
               plan_id=pid, key=event_key if not idx else f"{event_key}:{idx}")
     db.add(Notification(id=ident, kind="trading", status="pending" if external and not unavailable else "recorded",
                         payload=dict(title=title, message=message, severity=severity,
@@ -173,18 +174,37 @@ def touch_fill_notices(db, acct, workflow, specs, at):
                  severity="info" if reason == "touch_filled" else "warning")
 
 
+def reminder_due(issue, at):
+    return not issue.get("notice") or at - issue.setdefault("sent_at", at) >= REMIND_MS
+
+
 def touch_incidents(db, acct, groups, specs, prior, current, at):
     """Aggregate the same availability failure without conflating execution risks."""
     from ..storage import instant
 
+    # Retain only the original recipients of a sent batch. Later outages start
+    # their own grace period and can never inherit another plan's reminder.
+    batches = defaultdict(dict)
+    sent = {(issue["fault"], pid): identity for identity, issue in prior.items()
+            if issue.get("fault") and issue.get("notice") for pid in issue["plans"]}
     for fault, members in groups.items():
-        identity = digest(["touch", acct.id, fault])
+        for pid, member in members.items():
+            gap = member["watch_gap"]
+            identity = sent.get((fault, pid))
+            if identity and prior[identity].get("gap_ids", {}).get(pid, gap["id"]) != gap["id"]:
+                identity = None
+            if not identity and at - gap.get("alert_since", gap["since"]) < OFFLINE_MS:
+                continue
+            batches[fault, identity][pid] = member
+    for (fault, identity), members in batches.items():
         plans = sorted(members)
-        since = min(members[pid]["watch_gap"]["since"] for pid in plans)
+        ids = {pid: m["watch_gap"]["id"] for pid, m in members.items()}
+        identity = identity or digest(["touch", acct.id, fault, ids, at])
+        since = min(m["watch_gap"].get("alert_since", m["watch_gap"]["since"]) for m in members.values())
         issue = dict(prior.get(identity) or dict(id=uid(), since=since, reason="offline", fault=fault))
-        issue.update(plan=plans[0], plans=plans, since=min(since, issue["since"]))
+        issue.update(plan=plans[0], plans=plans, since=since, gap_ids=ids)
         current[identity] = issue
-        if at - issue["since"] < OFFLINE_MS or (issue.get("notice") and at - issue["sent_at"] < REMIND_MS):
+        if at - issue["since"] < OFFLINE_MS or not reminder_due(issue, at):
             continue
         if issue.get("notice"):
             resolve_notice(db, issue["notice"], at)
@@ -240,7 +260,7 @@ def scan(db, acct, at):
     def observe(pid, subject, reason, *, command=None, since=None, deadline=None, quote_wait=False):
         identity = digest([pid, subject, reason])
         issue = dict(
-            prior.get(identity)
+            current.get(identity) or prior.get(identity)
             or dict(
                 id=uid(),
                 since=since if since is not None else at,
@@ -256,10 +276,13 @@ def scan(db, acct, at):
         delay = UNKNOWN_MS if reason == "unknown" else OFFLINE_MS if reason == "offline" else 0
         if reason == "coverage":
             delay = 30000
-        if issue.get("notice") or (
-            at - issue["since"] < delay and not (deadline and 0 < deadline - at <= 30000)
-        ):
+        if issue.get("notice"):
+            if reason != "offline" or not reminder_due(issue, at):
+                return
+            resolve_notice(db, issue["notice"], at)
+        elif at - issue["since"] < delay and not (deadline and 0 < deadline - at <= 30000):
             return
+        issue["sent_at"] = at
         ident = uid()
         issue["notice"] = ident
         event(db, acct, "workflow_issue", issue, plan_id=pid, command_id=command)
@@ -391,8 +414,25 @@ def scan(db, acct, at):
     gap_key = "oms.watch_gaps." + acct.id
     stored = db.get(Preference, gap_key)
     previous = stored.value if stored else {}
+    # Before gap_ids, a batch could include a later plan that was never in
+    # the actual notification. Migrate only recipients of that exact notice.
+    legacy = set()
+    prior = dict(prior)
+    for identity, issue in prior.items():
+        if (issue["reason"] != "offline" or not issue.get("notice")
+                or "gap_ids" in issue or (not issue.get("fault") and "sent_at" in issue)):
+            continue
+        note = db.get(Notification, issue["notice"])
+        context = note.payload.get("context", {}) if note else {}
+        recipients = context.get("plans", [context.get("plan_id")])
+        ids = {pid: previous[pid]["id"] for pid in recipients if pid in previous
+               and previous[pid]["since"] <= issue.get("sent_at", note.created_at)}
+        legacy.update(ids.values())
+        if issue.get("fault"):
+            prior[identity] = dict(issue, plans=list(ids), gap_ids=ids)
     gaps = {}
     recovered = {}
+    resumed = set()
     touch_groups = defaultdict(dict)
     # The dedicated exposure checks above still cover disabled accounts.
     # Do not replay inactive accounts' terminal histories on each heartbeat.
@@ -413,11 +453,16 @@ def scan(db, acct, at):
         if not offline and not acct.snapshot.get("reconcile_next_snapshot"):
             protection_notices(db, acct, w, specs, at)
         gap = w["watch_gap"]
+        if gap and gap["id"] in legacy:
+            gap = dict(gap, alerted=True)
         if w["interruption"]:
             if (gap and gap["reason"] == "QUOTE_STALE" and w["interruption"] != "QUOTE_STALE"
                     and w["interruption"] in RECOVERABLE):
                 # A later closure cannot explain a bridge or worker outage.
                 gap = dict(gap, reason=w["interruption"])
+            if gap and gap["reason"] in RECOVERABLE and w["interruption"] in RECOVERABLE:
+                gap = dict(gap)
+                gap.pop("recovered_at", None)
             if (not gap or gap.get("recovered_at") or
                     (gap["reason"] in RECOVERABLE and w["interruption"] not in RECOVERABLE)):
                 reason = gap["reason"] if gap and gap["reason"] not in RECOVERABLE else w["interruption"]
@@ -426,13 +471,20 @@ def scan(db, acct, at):
         elif gap and not gap.get("recovered_at") and phase in {"gap_review", "interrupted", "recovering", "reconnecting"}:
             gap = dict(gap, recovered_at=at)
         if gap:
+            # Keep the evidence window intact. Only restart the alert clock after a closure.
+            if gap.get("paused_for_close") and (w["interruption"] or w["reason_code"] != "MARKET_CLOSED"):
+                gap = dict(gap, alert_since=at)
+                gap.pop("paused_for_close")
             gaps[pid] = gap
         elif (old_gap := previous.get(pid)) and old_gap["version"] == version and (
             (old_gap["reason"] in RECOVERABLE or old_gap["reason"] in {"PENDING_ENTRY", "BROKER_ACTION_BLOCKED", "CAPTURE_EVIDENCE_GAP"}) and w["group"] in ("watching", "ended")
         ):
-            recovered[pid] = old_gap
+            recovered[pid] = dict(old_gap, alerted=True) if old_gap["id"] in legacy else old_gap
+            if w["group"] == "watching" and w["running"]:
+                resumed.add(pid)
         if (gap and gap["reason"] == "QUOTE_STALE" and not w["interruption"]
                 and w["reason_code"] == "MARKET_CLOSED" and w["group"] == "watching"):
+            gaps[pid] = dict(gap, paused_for_close=True)
             continue
         if touch and gap and gap["reason"] in RECOVERABLE:
             touch_groups[touch_fault(gap["reason"])][pid] = dict(w, watch_gap=gap)
@@ -441,7 +493,7 @@ def scan(db, acct, at):
         if not acct.enabled and not gap:
             continue
         if phase in {"unstable", "recovering", "reconnecting"} and gap and gap["reason"] in RECOVERABLE:
-            observe(pid, pid, "offline", since=gap["since"],
+            observe(pid, pid, "offline", since=gap.get("alert_since", gap["since"]),
                     quote_wait=w["interruption"] in {"QUOTE_STALE", "FX_QUOTE_STALE"})
             continue
         if w["group"] != "processing" or phase in {"unknown", "renewal", "candidate", "start"}:
@@ -450,6 +502,14 @@ def scan(db, acct, at):
             continue
         observe(pid, f"{version}:{phase}", "gap_review" if phase == "gap_review" else "attention")
     touch_incidents(db, acct, touch_groups, specs, prior, current, at)
+    # A notification can cover multiple plans. Recovery belongs to each verified gap,
+    # even when the original notification has been retired during a holiday.
+    for issue in current.values():
+        if issue["reason"] != "offline" or not issue.get("notice"):
+            continue
+        for pid in issue.get("plans", [issue["plan"]]):
+            if pid in gaps and gaps[pid]["reason"] in RECOVERABLE:
+                gaps[pid] = dict(gaps[pid], alerted=True)
     if gaps != previous:
         if stored:
             stored.value = gaps
@@ -462,16 +522,9 @@ def scan(db, acct, at):
         if offline and old["reason"] in {"missing_sl", "cancel", "gap_review", "attention"}:
             current[identity] = old
             continue
-        if old.get("fault"):
+        if old["reason"] == "offline":
             if old.get("notice"):
                 resolve_notice(db, old["notice"], at)
-                cleared = [pid for pid in old["plans"] if pid in recovered]
-                if cleared:
-                    touch_notice(db, acct, cleared, specs, "值守已恢复",
-                                 "已重新核对 " + "、".join(pid[:8] for pid in cleared) + "，请查看交易记录。",
-                                 key=[old["id"], "resolved"], reason="touch_recovered", at=at, severity="info")
-                    for pid in cleared:
-                        recovered.pop(pid)
             continue
         if old.get("notice"):
             resolve_notice(db, old["notice"], at)
@@ -487,6 +540,15 @@ def scan(db, acct, at):
                 plan_id=old["plan"],
                 command_id=old["command"],
             )
+    cleared = sorted(pid for pid, gap in recovered.items() if pid in resumed and gap.get("alerted")
+                     and specs.get(pid, {}).get("notify_ntfy"))
+    if cleared:
+        touch_notice(db, acct, cleared, specs, "值守已恢复",
+                     "已重新核对 " + "、".join(pid[:8] for pid in cleared) + "，请查看交易记录。",
+                     key=["recovered", *[recovered[pid]["id"] for pid in cleared]],
+                     reason="touch_recovered", at=at, severity="info", gaps=recovered)
+        for pid in cleared:
+            recovered.pop(pid)
     # Short outages may recover before the alert delay expires.
     for pid, gap in recovered.items():
         reason = "offline" if gap["reason"] in {"BRIDGE_OFFLINE", "EA_ONLINE", "BROKER_ONLINE"} else "attention"
@@ -509,7 +571,7 @@ def scan(db, acct, at):
     )
     for ident in db.scalars(warnings):
         resolve_notice(db, ident, at)
-    if current != prior:
+    if current != (row.value if row else {}):
         if row:
             row.value = current
         else:

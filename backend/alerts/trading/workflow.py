@@ -915,7 +915,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 evaluated = max(evaluated, update.get("evaluated_at") or 0)
             if group == "ended" or matched_pending or (gap.get("recovered_at") and
                                                        evaluated > gap["recovered_at"] and
-                                                       (not touch or (fresh and not any(s in ACTIVE for s in states)))):
+                                                       fresh and not any(s in ACTIVE for s in states)):
                 gap = None
             elif not (gap["reason"] == "QUOTE_STALE" and check.get("reason") == "MARKET_CLOSED"):
                 # Keep a quote gap through confirmed closure until a fresh evaluation.

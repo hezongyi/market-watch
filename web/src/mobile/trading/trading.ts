@@ -79,7 +79,7 @@ export type Spec = { entry_policy?:EntryPolicy; opening_policy_v3?:import("./ope
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
   takeover?:Record<string,{plan_id:string;version:number;generation:number}>;
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number|null; management_end?:"fixed"|"until_flat"; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
-export type Command = { entry_progress?:EntryProgress; id: string; version?: number; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
+export type Command = { updated_at?:number; entry_progress?:EntryProgress; id: string; version?: number; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
 export type PortionReview = {step_id:string;command_id:string;plan_id:string;version:number;ticket:string;lots:string;price:string;deadline:number;
   max_spread:string;max_deviation:string;digest:string;number:number;reason:string;trigger:{observed_at:number}};
@@ -93,7 +93,7 @@ export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:strin
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type WatchOrder = Omit<Order,"expected_order_hash">;
-export type Workflow = { created_at?:number|null; interruption?:string|null;in_flight_lots?:string;watch_orders?:WatchOrder[];watch_verified_at?:number;watch_reliable?:boolean; minute_backlog?:{used:number;limit:number;checked_at:number}; touch_progress?:EntryProgress; touch_update?:{target?:{price?:string};evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
+export type Workflow = { created_at?:number|null; interruption?:string|null;in_flight_lots?:string;watch_orders?:WatchOrder[];watch_verified_at?:number;watch_reliable?:boolean; minute_backlog?:{used:number;limit:number;checked_at:number}; touch_progress?:EntryProgress; touch_update?:{latest_due_at?:number;failure_reason?:string|null;target?:{price?:string};evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
   withdrawal_reason?:string|null; transfer_targets?:string[]; outcome_code?:string|null; position_conflict?:boolean; managing?:boolean; active_version?:number|null;freshness?:"fresh"|"stale";
   quality?:{reason:string;message:string;requires_review:boolean;checked_at?:number|null;next_check?:number|null;bar_start?:number|null;repair?:string|null};
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];

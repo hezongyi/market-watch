@@ -514,6 +514,7 @@ const server = http.createServer(async (req, res) => {
       gtc.missing=[];
       account.trend_pending.missing={sell_stop:['pending_expiry_v1']};
       await newRulePlan();
+      const started=performance.now();
       await expect(parts).toHaveValue('3');
       await expect(editor).not.toContainText('可先保存草稿');
       await expect(editor.locator('#plan-hours,#plan-days,[aria-label="触发方式"],[aria-label="错过入场"]')).toHaveCount(0);
@@ -529,6 +530,7 @@ const server = http.createServer(async (req, res) => {
       if(process.env.MOBILE_TOUCH_CAPS){
         await reviewPlan().click();
         await expect(editor).toHaveAccessibleName('审阅计划');
+        console.log('指定价填写至审阅（自动化 ms）',Math.round(performance.now()-started));
         assert.equal(savedPlan.spec.entry_policy.mode,'touch_v1');
         assert.equal(savedPlan.spec.steps[0].intent.order_type,'sell_stop');
         symbolCaps.gtc.rolling=false;
