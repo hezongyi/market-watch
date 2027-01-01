@@ -20,8 +20,13 @@ def validation_guard(db, acct):
             plan.state,
             control.sequence,
             control.facts["scope_version"].as_integer(),
+            m.Revision.spec["steps"][0]["intent"]["symbol"].as_string(),
         )
         .outerjoin(control, control.plan_id == plan.id)
+        .outerjoin(
+            m.Revision,
+            (m.Revision.plan_id == plan.id) & (m.Revision.version == plan.approved_version),
+        )
         .where(plan.account_id == acct.id, plan.state != "archived")
     )
     owners = select(
@@ -35,6 +40,15 @@ def validation_guard(db, acct):
         (order_hash(o), o.get("gtc"), o.get("expiration"), o.get("swap"), o.get("commission"))
         for o in snap.get("orders", [])
     )
+    revisions = sorted(tuple(row) for row in db.execute(plans))
+    # Margin is quote-derived for some instruments. Keep its exact value
+    # for every open ticket and approved entry that can affect this account.
+    symbols = {o["symbol"] for o in snap.get("orders", [])}
+    symbols.update(row[-1] for row in revisions)
+    instruments = [
+        {k: v for k, v in item.items() if k != "margin_per_lot" or item.get("symbol") in symbols}
+        for item in snap.get("instruments", [])
+    ]
     return digest(
         [
             acct.id,
@@ -44,7 +58,6 @@ def validation_guard(db, acct):
             [
                 snap.get(k)
                 for k in (
-                    "instruments",
                     "broker_halts",
                     "gateway_workflow",
                     "reconcile_next_snapshot",
@@ -61,7 +74,8 @@ def validation_guard(db, acct):
                 )
             ],
             orders,
-            sorted(tuple(row) for row in db.execute(plans)),
+            instruments,
+            revisions,
             sorted(tuple(row) for row in db.execute(owners)),
             sorted(tuple(row) for row in db.execute(pending)),
         ]
