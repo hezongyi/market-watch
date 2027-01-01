@@ -19,11 +19,11 @@ from .expectations import projection, split_matches
 from .market import IDENTITY, Tape
 from .runtime import Runtime
 from .terminal import VirtualTerminal
-from .verdict import SCENARIOS, case, summarize
+from .verdict import SCENARIOS, case, public_trace, summarize
 
 
 class Scenario(Runtime):
-    def __init__(self, data):
+    def __init__(self, data, engine=None):
         self.data = data
         self.symbol = data["contract"]["symbol"]
         self.frame = data["source"]["timeframe"]
@@ -60,10 +60,42 @@ class Scenario(Runtime):
             history_truncated=True,
         ).model_dump()
         self.terminal = VirtualTerminal(self.tape, snap)
-        self.engine = create_engine("sqlite://")
+        self.terminal.fixed_equity = (
+            Decimal(snap["equity"])
+            - Decimal(snap["balance"])
+            - sum(Decimal(o["profit"]) for o in snap["orders"])
+        )
+        margin = sum(
+            Decimal(o["lots"]) * Decimal(data["contract"]["margin_per_lot"])
+            for o in snap["orders"]
+            if o["status"] == "position"
+        )
+        self.terminal.fixed_margin = max(
+            Decimal(0), Decimal(snap["equity"]) - Decimal(snap["free_margin"]) - margin
+        )
+        self.tape.reserved_risk = Decimal(data.get("reserved_risk", "0"))
+        if self.tape.reserved_risk < 0 or not self.tape.reserved_risk.is_finite():
+            raise ValueError("Invalid reserved exposure")
+        self.engine = engine if engine is not None else create_engine("sqlite://")
         self.factory = sessionmaker(
             self.engine, expire_on_commit=False, info={"simulation_feed": self.tape}
         )
+
+    def baseline(self):
+        """Copy both ledgers after the common start, before any branch-specific event."""
+        with self.engine.connect() as conn:
+            return (
+                conn.connection.driver_connection.serialize(),
+                self.terminal.db.serialize(),
+                deepcopy(self.trace[0]),
+            )
+
+    def load_baseline(self, base):
+        oms, broker, frame = base
+        with self.engine.connect() as conn:
+            conn.connection.driver_connection.deserialize(oms)
+        self.terminal.db.deserialize(broker)
+        self.trace = [deepcopy(frame)]
 
     def initialize(self):
         st.bootstrap(self.engine)
@@ -84,6 +116,10 @@ class Scenario(Runtime):
 
                 db.get(m.Account, ACCOUNT).sequence = self.data["current"]["sequence"]
                 restore(db, self.data["current"], self.spec)
+                if self.data.get("candidate"):
+                    from .candidate import apply_candidate
+
+                    apply_candidate(db, self.data)
             else:
                 start(db, self.spec)
         self.record()
@@ -103,11 +139,47 @@ class Scenario(Runtime):
         with self.factory.begin() as db:
             state = db.query(m.Plan).one().state
             events = db.query(m.Event).count()
+            receipts = []
+            if actions:
+                for command in (
+                    db.query(m.Command)
+                    .filter(m.Command.updated_at == self.tape.at)
+                    .order_by(m.Command.step_id)
+                ):
+                    result = command.result or {}
+                    receipts.append(
+                        dict(
+                            action=command.payload["action"],
+                            state=command.state,
+                            ticket=command.payload.get("ticket")
+                            or (result.get("order") or {}).get("ticket"),
+                            verified=result.get("broker_verified") is True,
+                            code=result.get("code"),
+                        )
+                    )
+
+        start, end = period(self.tape.at, self.frame, "ny17")
+        minutes = [
+            m for m in self.tape.minutes.get(self.symbol, {}).values() if start <= m["start"] < end
+        ]
+        bar = None
+        if minutes:
+            bar = dict(
+                start=start,
+                end=end,
+                open=str(minutes[0]["open"]),
+                high=str(max(m["high"] for m in minutes)),
+                low=str(min(m["low"] for m in minutes)),
+                close=str(minutes[-1]["close"]),
+                source_confirmed=False,
+            )
         self.trace.append(
             dict(
                 at=self.tape.at,
                 quote=self.tape.quotes[self.symbol],
                 actions=actions,
+                receipts=receipts,
+                bar=bar,
                 bridge="disconnected" if disconnected else "online",
                 state=state,
                 events=events,
@@ -152,14 +224,20 @@ class Scenario(Runtime):
 
 
 @contextmanager
-def scenario(data):
+def scenario(data, engine=None):
     if settings.database_url != "sqlite://":
         raise RuntimeError("Sandbox required")
     settings.oms_watch_accounts = settings.oms_touch_accounts = (
         settings.oms_trend_pending_accounts
     ) = frozenset({ACCOUNT})
-    settings.oms_ticket_terms = {ACCOUNT: TicketTerms.model_validate(data["terms"])}
-    run = Scenario(data)
+    terms = dict(data["terms"])
+    for key in ("order_limit", "managed_limit"):
+        ceiling = terms.get(key)
+        terms[key] = max(
+            0, min(10000, ceiling if ceiling is not None else 10000) - data.get("reserved_slots", 0)
+        )
+    settings.oms_ticket_terms = {ACCOUNT: TicketTerms.model_validate(terms)}
+    run = Scenario(data, engine)
     clock = st._simulation_clock.set(run.tape)
     local = st._local_session.set(run.factory)
     try:
@@ -167,7 +245,8 @@ def scenario(data):
     finally:
         st._local_session.reset(local)
         st._simulation_clock.reset(clock)
-        run.engine.dispose()
+        if engine is None:
+            run.engine.dispose()
         run.terminal.close()
 
 
@@ -203,7 +282,8 @@ def reconnect(run, result):
 
 
 def exercise(run, code):
-    run.initialize()
+    if not run.trace:
+        run.initialize()
 
     def result(outcome, reason):
         return case(code, outcome, reason, run.trace)
@@ -322,7 +402,11 @@ def exit_branch(run, code, result, filled):
                 return result("failed", "持仓期间计划提前退出")
         return result("passed", "跨三周逐日检查，持仓仍在值守")
     if code == "Q05":
-        protect = next(step for step in run.spec["steps"] if step["module"] == "protection")
+        protect = next(
+            step
+            for step in run.data.get("candidate", run.spec)["steps"]
+            if step["intent"].get("sl_policy") == "entry_break_even_v1"
+        )
         trigger = Decimal(protect["condition"]["threshold"])
         run.move(trigger)
         if run.move(trigger):
@@ -354,16 +438,32 @@ def exit_branch(run, code, result, filled):
 
 
 def quick(data):
+    # Reuse compiled statements, but each branch loads both isolated databases
+    # from the same immutable pre-event snapshot. A failed seed cannot leak.
+    engine = create_engine("sqlite://")
+    try:
+        return run_cases(data, engine)
+    finally:
+        engine.dispose()
+
+
+def run_cases(data, engine):
     cases = []
+    base = None
     for code in SCENARIOS:
         if data.get("missing"):
             cases.append(case(code, "unknown", "；".join(data["missing"])))
             continue
         spec = data["spec"]
         entry = spec["steps"][0]["intent"]
-        if code == "Q05" and not any(s["module"] == "protection" for s in spec["steps"]):
+        protections = data.get("candidate", spec)["steps"]
+        if code == "Q05" and not any(
+            step["intent"].get("sl_policy") == "entry_break_even_v1" for step in protections
+        ):
             cases.append(case(code, "excluded", "未设置保本"))
-        elif code == "Q06" and not Decimal(entry.get("tp") or 0):
+        elif code == "Q06" and not any(
+            Decimal(step["intent"].get("tp") or 0) for step in [spec["steps"][0], *protections]
+        ):
             cases.append(case(code, "excluded", "未设置止盈"))
         elif code == "Q07" and (
             spec["entry_policy"]["parts"] == 1
@@ -372,10 +472,18 @@ def quick(data):
             cases.append(case(code, "excluded", "单票不适用"))
         else:
             try:
-                with scenario(data) as run:
+                with scenario(data, engine) as run:
+                    if base is None:
+                        engine.dispose()
+                        run.initialize()
+                        base = run.baseline()
+                    else:
+                        run.load_baseline(base)
                     cases.append(exercise(run, code))
             except CapabilityError as e:
                 cases.append(case(code, "unknown", e.code + " · " + e.message))
             except (ValueError, KeyError, ArithmeticError) as e:
                 cases.append(case(code, "unknown", "输入或执行证据不足 · " + type(e).__name__))
+    for item in cases:
+        public_trace(item["evidence"])
     return summarize(cases)

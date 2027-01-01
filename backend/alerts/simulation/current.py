@@ -81,7 +81,7 @@ def capture(db, acct, row, data):
     tickets.update(
         o["ticket"] for c in commands if (o := (c.result or {}).get("order")) and o.get("ticket")
     )
-    if not by_ticket or set(by_ticket) - tickets:
+    if not set(by_ticket).intersection(tickets) or len(orders) != len(by_ticket):
         data["missing"].append("存在未归属票据或没有可复核的在挂、持仓")
         return
     preparation = prepared(db, row)
@@ -150,13 +150,19 @@ def capture(db, acct, row, data):
     data["current"] = dict(
         facts=facts,
         sequence=acct.sequence,
-        orders=[clean(s.Order.model_validate(o).model_dump(exclude_none=True)) for o in orders],
+        orders=[
+            clean(s.Order.model_validate(o).model_dump(exclude_none=True))
+            for o in orders
+            if o["ticket"] in tickets
+        ],
         history=[
             clean(s.Order.model_validate(o).model_dump(exclude_none=True))
             for o in acct.snapshot.get("history", [])
             if o["ticket"] in tickets
         ],
     )
+
+    return tickets.intersection(by_ticket)
 
 
 def restore(db, data, spec):

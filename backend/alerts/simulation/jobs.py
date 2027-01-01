@@ -3,6 +3,7 @@
 import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from types import SimpleNamespace
 from typing import Literal
 
@@ -22,6 +23,7 @@ from ..trading import models as m
 from ..trading import schemas as s
 from ..trading import service
 from ..trading.domain import digest, fail
+from . import retention
 from .freeze import freeze
 from .sandbox import Busy, execute
 from .verdict import SCENARIOS, case, summarize
@@ -40,6 +42,7 @@ class Request(Input):
     account_id: s.Identifier
     plan_id: s.Identifier | None = None
     version: int | None = Field(None, gt=0)
+    candidate_version: int | None = Field(None, gt=0)
     draft_spec: s.PlanSpec | None = None
     mode: Literal["check", "quick"] = "quick"
     origin: Literal["start", "current"] = "start"
@@ -53,6 +56,8 @@ class Request(Input):
             self.plan_id
         ) != bool(self.version):
             raise ValueError("请选择一个计划版本、草稿或原报告")
+        if self.candidate_version and (self.mode != "quick" or self.origin != "current"):
+            raise ValueError("候选版本仅适用于当前状态演练")
         if self.source_run_id and (self.mode == "check" or self.snapshot or self.origin != "start"):
             raise ValueError("复现只接受原报告和对应模拟模式")
         if self.snapshot and self.origin != "current":
@@ -87,6 +92,11 @@ def summary(job):
     expired = job.status in ("queued", "running") and job.updated_at < now_ms() - 180000
     return dict(
         run_id=job.id,
+        replay_available=bool(
+            job.frozen
+            and job.created_at > now_ms() - retention.INPUT_TTL
+            and job.report.get("build") == build_info.read()
+        ),
         status="failed" if expired else job.status,
         **({"error": "验证超时或服务中断，请重试"} if expired else {}),
         plan_id=job.plan_id,
@@ -105,6 +115,20 @@ def public(job, query):
         if selected is None:
             fail("NOT_FOUND", "场景不可用")
         evidence = selected["evidence"]
+        if job.created_at <= now_ms() - retention.TRACE_TTL:
+            result["trace_expired"] = True
+            evidence = []
+        if evidence and job.frozen.get("bars"):
+            frozen = job.frozen
+            source = frozen["spec"]["steps"][0]["condition"]["signal"]
+            result["chart"] = dict(
+                bars=frozen["bars"][-128:],
+                points=source["points"],
+                frame=source["timeframe"],
+                digits=frozen["contract"].get("digits", 5),
+                start=frozen["at"],
+            )
+
         result.update(
             evidence=evidence[query.offset : query.offset + 20],
             next_offset=query.offset + 20 if len(evidence) > query.offset + 20 else None,
@@ -143,10 +167,17 @@ def listing(ctx, q):
         )
 
 
-def execute_job(ident):
+def execute_job(ident, *, ctx):
     with transaction() as db:
         row = db.get(m.Validation, ident, with_for_update=True)
         if not row or row.status != "queued":
+            return
+        try:
+            authorize(db, ctx, row.account_id, SUBMIT)
+        except CapabilityError:
+            row.status = "failed"
+            row.report = {**row.report, "error": "执行前账户授权已变化"}
+            row.frozen = {}
             return
         row.status = "running"
         row.updated_at = now_ms()
@@ -170,6 +201,11 @@ def execute_job(ident):
     with transaction() as db:
         row = db.get(m.Validation, ident, with_for_update=True)
         if row.status == "running":
+            try:
+                authorize(db, ctx, row.account_id, SUBMIT)
+            except CapabilityError:
+                row.frozen = {}
+                state, result = "failed", dict(error="执行期间账户授权已变化")
             row.report = {**row.report, **result}
             row.status = state
             row.updated_at = now_ms()
@@ -197,6 +233,7 @@ def submit(ctx, q):
                     original = visible(db.get(table, q.source_run_id), q.account_id, ctx)
                     if (
                         not original.frozen
+                        or original.created_at <= now_ms() - retention.INPUT_TTL
                         or original.report.get("build") != build_info.read()
                         or q.mode != original.mode
                     ):
@@ -209,6 +246,8 @@ def submit(ctx, q):
                 if len(json.dumps(data)) > 2 * 1024**2:
                     fail("LIMIT", "冻结输入超出容量")
                 now = now_ms()
+                retention.admit(db, now)
+                retention.collect(db, now)
                 db.execute(
                     update(table)
                     .where(table.status.in_(["queued", "running"]), table.updated_at < now - 180000)
@@ -230,6 +269,13 @@ def submit(ctx, q):
                 report = {
                     k: data[k] for k in ("check", "origin", "version", "digest", "at", "missing")
                 }
+                report.update(
+                    {
+                        k: data[k]
+                        for k in ("candidate_version", "affected", "excluded_pending")
+                        if k in data
+                    }
+                )
                 report.update(
                     build=build_info.read(),
                     scenario_version="R4",
@@ -256,7 +302,7 @@ def submit(ctx, q):
                         details=dict(subject=ctx.agent_id, mode=q.mode, run=job.id),
                     )
                 )
-            POOL.submit(execute_job, result["run_id"])
+            POOL.submit(partial(execute_job, ctx=ctx), result["run_id"])
             return result
         except IntegrityError:
             if attempt:

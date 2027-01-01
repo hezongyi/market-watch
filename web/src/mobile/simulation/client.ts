@@ -70,7 +70,7 @@ export class SimulationClient {
   action(action: string, params: Record<string, unknown> = {}) {
     if (!["preview", "review", "trend", "entry_stop"].includes(action))
       return this.send(action, params);
-    const key = JSON.stringify([action, params]);
+    const key = JSON.stringify([this.view?.version, action, params]);
     const prior = this.reads.get(key);
     if (prior) return prior;
     const promise = this.send(action, params).finally(() =>
@@ -80,9 +80,12 @@ export class SimulationClient {
     return promise;
   }
   private async send(action: string, params: Record<string, unknown> = {}) {
+    const readOnly = ["preview", "review", "trend", "entry_stop"].includes(
+      action,
+    );
     if (this.closed || !this.view || this.pending)
       throw Error("请等待模拟会话同步");
-    this.pending = true;
+    if (!readOnly) this.pending = true;
     try {
       const req = {
         session_id: this.id,
@@ -92,14 +95,17 @@ export class SimulationClient {
         version: this.view.version,
         idempotency_key:
           typeof params.idempotency_key === "string"
-            ? action+"-"+params.idempotency_key
+            ? action + "-" + params.idempotency_key
             : crypto.randomUUID(),
       };
       const reply = await api<Reply>(endpoint, req);
-      await this.refresh();
+      if (readOnly) {
+        if (this.closed || this.view?.version !== reply.version)
+          throw Error("会话已变化，请重新审阅");
+      } else await this.refresh();
       return reply;
     } finally {
-      this.pending = false;
+      if (!readOnly) this.pending = false;
     }
   }
   transport: typeof api = async <T>(
@@ -151,6 +157,25 @@ export class SimulationClient {
       if (url === "/trading/templates")
         return { items: [], next_cursor: null } as T;
     } else if (account_id === this.account) {
+      if (
+        url === "/trading/requests/lookup" &&
+        typeof params.idempotency_key === "string"
+      ) {
+        const result = await api<{ found: boolean }>(
+          endpoint,
+          {
+            action: "lookup",
+            session_id: this.id,
+            account_id: this.account,
+            version: this.view.version,
+            idempotency_key: "activate-" + params.idempotency_key,
+            params,
+          },
+          signal,
+        );
+        if (result.found) await this.refresh();
+        return result as T;
+      }
       const operations: Record<string, string> = {
         "/trading/plans": "save",
         "/trading/preview-entry": "preview",

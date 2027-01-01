@@ -228,7 +228,12 @@ const server = http.createServer(async (req, res) => {
      cases:[{code:'Q04',title:'固定止损',outcome:'passed',reason:'已核对平仓'}]};
    if(req.method==='POST')return json({...report,cases:undefined,status:'queued',verdict:undefined},202);
    if(url.pathname.endsWith('/validations'))return json({items:[report]});
-   return json({...report,evidence:[{at:Date.now(),quote:{bid:'1.1000',ask:'1.1001'},state:'completed',orders:[],actions:[]}]});
+   const now=Math.floor(Date.now()/3600000)*3600000;
+   const bars=Array.from({length:40},(_,i)=>({start:now-(40-i)*3600000,end:now-(39-i)*3600000,open:'1.1000',high:'1.1020',low:'1.0980',close:'1.1001',source_confirmed:true,complete:true}));
+   const chart={frame:'H1',start:now,bars,digits:5,points:[{start:bars[24].start,price:'1.1001',field:'price'},{start:bars[38].start,price:'1.1010',field:'price'}]};
+   const order={ticket:'virtual-1',lots:'0.01',status:'position',sl:'1.0980',tp:'1.1020',open_price:'1.1010'};
+   return json({...report,chart,evidence:[{at:now,quote:{bid:'1.1009',ask:'1.1010'},state:'active',orders:[order],actions:[]},
+     {at:now+3000,quote:{bid:'1.0980',ask:'1.0981'},state:'completed',orders:[{...order,status:'closed',close_price:'1.0980'}],actions:[]}]});
  }
  if(url.pathname==='/api/trading/requests/lookup'){
   const found=!!amendmentRequest && !process.env.MOBILE_AMENDMENT_CONFLICT;
@@ -955,6 +960,10 @@ const server = http.createServer(async (req, res) => {
    await page.screenshot({path:path.join(out,'watch-validation.png')});
    await page.locator('.oms-validation').getByText('固定止损',{exact:false}).first().click();
    await expect(page.locator('.oms-validation')).toContainText('completed');
+   await page.locator('.validation-plot canvas').first().waitFor({state:'attached'});
+   await page.getByLabel('演练事件').press('End');
+   await expect(page.locator('.oms-validation section')).toContainText('平 1.0980');
+   await page.screenshot({path:path.join(out,'validation-chart.png')});
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.getByRole('button',{name:'更多计划操作'}).click();

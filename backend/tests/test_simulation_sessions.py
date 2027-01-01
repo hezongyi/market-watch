@@ -39,8 +39,7 @@ def test_interactive_isolated_restart(database, monkeypatch):
     do("resume")
     p = do("save", expected_version=0, idempotency_key="draft", spec=example(True))
     auth = do("preview", plan_id=p["id"])["activation"]
-    do(
-        "activate",
+    activation=dict(
         plan_id=p["id"],
         version=1,
         digest=p["digest"],
@@ -48,6 +47,12 @@ def test_interactive_isolated_restart(database, monkeypatch):
         token=auth["token"],
         expires=auth["expires"],
     )
+    key=str(current["version"])+"activate"
+    do("activate",**activation)
+    lookup=SimulationRequest(**ids,action="lookup",version=0,params=activation,idempotency_key=key)
+    assert run(None,lookup)=={"found":True,"plan_id":p["id"]}
+    with pytest.raises(CapabilityError):
+        run(None,lookup.model_copy(update={"params":{**activation,"plan_id":"other"}}))
     assert len(current["actions"]) == 3
     do("quote", bid="1.10190", ask="1.10200")
     assert not current["actions"]
@@ -57,6 +62,10 @@ def test_interactive_isolated_restart(database, monkeypatch):
     do("inspect")
     assert not current["state"]["snapshot"]["orders"]
     assert current["state"]["plans"][0]["workflow"]["group"] == "ended"
+    with database.begin() as db:
+        db.get(m.Simulation,ids["session_id"]).updated_at-=1800001
+    do("inspect")
+    assert current["status"]=="paused"
     do("end")
     with database.begin() as db:
         assert not db.get(m.Simulation, ids["session_id"]).checkpoint

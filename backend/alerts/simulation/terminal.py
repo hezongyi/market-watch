@@ -22,6 +22,7 @@ class VirtualTerminal(MockTerminal):
             super().close()
             raise ValueError("Invalid broker ledger")
         self.fill_limit = None
+        self.fixed_equity = self.fixed_margin = Decimal(0)
         market.listeners.append(self.match)
 
     def stamp(self):
@@ -130,14 +131,14 @@ class VirtualTerminal(MockTerminal):
                 for key in ("balance", "closed_net"):
                     snap[key] = str(Decimal(snap[key]) + profit)
         floating = sum(Decimal(o["profit"]) for o in snap["orders"])
-        snap["equity"] = str(Decimal(snap["balance"]) + floating)
+        snap["equity"] = str(Decimal(snap["balance"]) + floating + self.fixed_equity)
         margin = sum(
             Decimal(o["lots"]) * Decimal(i["margin_per_lot"])
             for o in snap["orders"]
             for i in snap["instruments"]
             if i["symbol"] == o["symbol"] and o["status"] == "position"
         )
-        snap["free_margin"] = str(Decimal(snap["equity"]) - margin)
+        snap["free_margin"] = str(Decimal(snap["equity"]) - margin - self.fixed_margin)
         with self.db:
             self.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
 

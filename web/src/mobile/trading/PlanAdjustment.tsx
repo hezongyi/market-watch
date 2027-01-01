@@ -1,3 +1,4 @@
+import PlanValidation from "./PlanValidation";
 import { useTradingEnvironment } from "./environment";
 import { existingGuard, watchAdjustment } from "./watchAdjustment";
 import { RuleChoice } from "./RuleChoice";
@@ -20,6 +21,7 @@ import { type AmendmentReview, type PendingAmendment, type Plan, type Recipe, ty
 import { price } from "./format";
 
 type Props = {
+  account:import("./trading").Account;
   continuousAvailable: boolean;
   focusModule?: string | null;
   footer?: HTMLDivElement | null;
@@ -86,7 +88,7 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({ continuousAvailable, focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ account, continuousAvailable, focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
   const { trading, now: businessNow } = useTradingEnvironment();
   const renewal = plan.state==="expired" && plan.workflow?.phase==="renewal";
   const pending = plan.approved_version !== plan.version && (!plan.workflow || !!plan.workflow.candidate_version);
@@ -277,6 +279,7 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
           : <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p>}</ReviewNotice>}
       {review && !watch && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
       <ExitQueueReview queue={review?.exit_queue}/>
+      {review&&watch&&draft&&!uncertain&&<PlanValidation account={account} plan={draft} current candidate/>}
       {review && <section><strong>执行影响</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
           <dt>{s.alias && review.holdings?.[s.alias] && "#"+review.holdings[s.alias].ticket+" · "}{s.state === "preserved" ? "保留原值" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>

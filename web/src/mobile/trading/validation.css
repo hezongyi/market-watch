@@ -24,3 +24,31 @@
 .oms-validation p {
   margin: 4px 0;
 }
+.oms-validation,
+.oms-validation section {
+  min-width: 0;
+}
+.validation-plot {
+  position: relative;
+  height: 230px;
+  margin: 10px 0;
+  overflow: hidden;
+}
+.validation-plot .trade-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.oms-validation input[type="range"] {
+  width: 100%;
+  margin: 5px 0;
+}
+.oms-validation select {
+  margin: 8px 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 5px;
+}

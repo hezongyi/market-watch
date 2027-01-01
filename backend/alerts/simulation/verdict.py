@@ -37,3 +37,29 @@ def case(code, outcome, reason, evidence=None):
         reason=reason,
         evidence=evidence or [],
     )
+
+
+def public_trace(frames):
+    """A report cannot expose a usable command, raw receipt or broker identifier."""
+    tickets = {}
+
+    def alias(key):
+        return tickets.setdefault(key, f"sim-{len(tickets) + 1:02d}") if key else None
+
+    for frame in frames:
+        for order in frame["orders"]:
+            order["ticket"] = alias(order["ticket"])
+        for receipt in frame.get("receipts", []):
+            receipt["ticket"] = alias(receipt["ticket"])
+        actions = []
+        for payload in frame["actions"]:
+            item = {
+                k: payload[k]
+                for k in ("action", "symbol", "lots", "price", "sl", "tp")
+                if k in payload
+            }
+            if payload.get("ticket"):
+                item["ticket"] = alias(payload["ticket"])
+            actions.append(item)
+        frame["actions"] = actions
+    return frames

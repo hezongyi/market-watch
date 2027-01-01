@@ -1350,3 +1350,31 @@ def test_mt4_locks_account_live_rows_before_first_publication(pg, monkeypatch):
     with factory.begin() as db:
         mt.publish_all(db, "a")
     assert sorted(seen) == sorted(keys[:2])
+
+
+def test_validation_slot_and_expiry_do_not_change_trading(pg):
+    from sqlalchemy.exc import IntegrityError
+    from alerts.simulation.retention import collect, TRACE_TTL
+    from alerts.storage import now_ms
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    def queued(key):
+        return m.Validation(owner="reader", account_id="synthetic", request_key=key,
+                            intent="demo", mode="quick", status="queued",
+                            frozen={"private": True}, report={"cases": [{"evidence": [1]}]})
+    with factory.begin() as db:
+        first = queued("a")
+        db.add(first)
+    with pytest.raises(IntegrityError), factory.begin() as db:
+        db.add(queued("b"))
+    with factory.begin() as db:
+        db.get(m.Validation, first.id).status = "completed"
+    with factory.begin() as db:
+        db.add(queued("c"))
+        collect(db, now_ms()+TRACE_TTL+1)
+    with factory.begin() as db:
+        old = db.get(m.Validation, first.id)
+        assert old.report["trace_expired"] and not old.frozen
+        assert db.query(m.Validation).filter_by(status="queued").one().frozen
+        assert not db.query(m.Command).count()

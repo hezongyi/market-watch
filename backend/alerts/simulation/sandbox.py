@@ -16,11 +16,12 @@ LIMIT = 2 * 1024 * 1024
 
 
 def filesystem():
-    """Linux Landlock ABI 1. Read only interpreter, module trees and zone data."""
+    """Use the strongest supported Landlock file policy through ABI 3. Read only interpreter, module trees and zone data."""
     libc = c.CDLL(None, use_errno=True)
-    if libc.syscall(444, 0, 0, 1) < 1:
+    abi = libc.syscall(444, 0, 0, 1)
+    if abi < 1:
         raise RuntimeError("Landlock unavailable")
-    allowed = (1 << 13) - 1
+    allowed = (1 << (12 + min(abi, 3))) - 1
     policy = libc.syscall(444, c.byref(c.c_uint64(allowed)), 8, 0)
     if policy < 0:
         raise RuntimeError("Landlock policy failed")
@@ -80,6 +81,11 @@ def restrict():
         raise RuntimeError("seccomp unavailable")
     try:
         for name in (
+            "truncate",
+            "openat2",
+            "chmod",
+            "fchmodat",
+            "fchmod",
             "socket",
             "connect",
             "socketpair",
@@ -93,6 +99,24 @@ def restrict():
             n = lib.seccomp_syscall_resolve_name(name.encode())
             if n < 0 or lib.seccomp_rule_add(ctx, 0x50000 | errno.EPERM, n, 0):
                 raise RuntimeError("Isolation failure")
+
+        # On ABI 1/2 Landlock cannot block read-only opens with O_TRUNC.
+        # A writable descriptor is still required for SQLite ftruncate.
+        class Argument(c.Structure):
+            _fields_ = [
+                ("index", c.c_uint),
+                ("op", c.c_uint),
+                ("mask", c.c_uint64),
+                ("value", c.c_uint64),
+            ]
+
+        for syscall, index in ((b"open", 1), (b"openat", 2)):
+            num = lib.seccomp_syscall_resolve_name(syscall)
+            arg = Argument(index, 7, os.O_TRUNC | os.O_ACCMODE, os.O_TRUNC)
+            if num >= 0 and lib.seccomp_rule_add_array(
+                ctx, 0x50000 | errno.EPERM, num, 1, c.byref(arg)
+            ):
+                raise RuntimeError("Truncation guard unavailable")
         if lib.seccomp_load(ctx):
             raise RuntimeError("Isolation failure")
     finally:

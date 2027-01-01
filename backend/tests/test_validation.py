@@ -92,10 +92,19 @@ def test_current_snapshot_restores_ticket_identity_and_nullable_expiry(monkeypat
                 command.request_id = "private-client-request"
                 command.result = {**command.result, "unexpected": "private-extension"}
                 sample = freeze(db, acct, q)
+                snap = acct.snapshot
+                extra = dict(snap["orders"][0], ticket="foreign-ticket")
+                acct.snapshot = dict(snap, orders=[*snap["orders"], extra])
+                reserved = freeze(db, acct, q)
+                assert "foreign-ticket" not in str(reserved)
+                assert reserved["reserved_slots"] == 1
+                assert Decimal(reserved["reserved_risk"]) > 0
+                acct.snapshot = snap
                 assert "private-" not in str(sample["current"])
                 db.add(m.Grant(agent_id="mobile-session", account_id=acct.id, write=False))
             if held:
                 check_job(monkeypatch, r, q)
+                check_candidate(r, q)
 
         assert not sample["missing"]
         assert PlanSpec.model_validate(sample["spec"]).expires_at is None
@@ -140,6 +149,15 @@ def check_job(monkeypatch, r, q):
         == "completed"
     )
     with r.factory.begin() as db:
+        from alerts.simulation import retention
+        row=db.get(m.Validation,run_id)
+        assert row.frozen
+        retention.collect(db,row.created_at+retention.INPUT_TTL)
+        assert not row.frozen and row.report["input_expired"]
+        assert any(c["evidence"] for c in row.report["cases"])
+        retention.collect(db,row.created_at+retention.TRACE_TTL)
+        assert row.report["trace_expired"] and not any(c["evidence"] for c in row.report["cases"])
+        assert row.report["verdict"]=="passed"
         assert db.query(m.Plan).one().state == "active"
         db.delete(db.get(m.Grant, (ctx.agent_id, q.account_id)))
     with pytest.raises(CapabilityError):
@@ -185,3 +203,61 @@ def test_execution_slots_shared_and_released(monkeypatch):
     monkeypatch.setattr(sandbox, "_execute", nested)
     assert sandbox.execute(0)
     assert sandbox.execute(0)
+
+
+def check_candidate(r, q):
+    from alerts.simulation.freeze import freeze
+    from alerts.simulation.scenarios import exercise, scenario
+    from alerts.trading import models as m
+    from alerts.trading import schemas as s
+    from alerts.trading import service
+
+    with r.factory.begin() as db:
+        acct = db.get(m.Account, q.account_id)
+        plan = db.get(m.Plan, q.plan_id)
+        approved = db.get(m.Revision, (plan.id, 1)).spec
+        base = approved["steps"][0]["intent"]
+        params = {
+            k: base[k]
+            for k in ("symbol", "rule_version", "max_loss_usd", "max_spread", "max_deviation")
+        }
+        positions = {f"p{i}": p.id for i, p in enumerate(db.query(m.Position))}
+        rules = dict(
+            title="protection",
+            schema_version=2,
+            positions=positions,
+            management_end="until_flat",
+            expires_at=None,
+            notify_ntfy=True,
+            max_account_risk_usd="400",
+            steps=[
+                dict(
+                    id="target_" + key,
+                    module="protection",
+                    condition=dict(kind="immediate"),
+                    intent=dict(**params, action="modify", position_step=key, tp="1.10900"),
+                )
+                for key in positions
+            ],
+        )
+        service.save_plan(
+            db,
+            acct,
+            s.SavePlan(
+                account_id=acct.id,
+                plan_id=plan.id,
+                expected_version=1,
+                idempotency_key="save-new",
+                spec=rules,
+            ),
+        )
+        data = freeze(db, acct, q.model_copy(update={"candidate_version": 2}))
+        assert not data["missing"]
+    with scenario(data) as copied:
+        result = exercise(copied, "Q06")
+        assert result["outcome"] == "passed", result
+        assert {o["close_price"] for o in copied.trace[-1]["orders"]} == {"1.10900"}
+    with r.factory.begin() as db:
+        assert db.get(m.Plan, q.plan_id).approved_version == 1
+        assert not db.get(m.Revision, (q.plan_id, 2)).approved_at
+        assert {o["tp"] for o in db.get(m.Account, q.account_id).snapshot["orders"]} == {"1.10800"}

@@ -24,6 +24,7 @@ class SimulationRequest(Input):
     action: Literal[
         "create",
         "inspect",
+        "lookup",
         "advance",
         "target",
         "share",
@@ -104,6 +105,10 @@ def bind_view(data, account):
     return data
 
 
+def digest_params(params):
+    return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
+
+
 def run(ctx, q):
     subject = "agent:" + ctx.agent_id if ctx else "mobile"
     key = hashlib.sha256(json.dumps([subject, q.idempotency_key]).encode()).hexdigest()
@@ -119,13 +124,35 @@ def run(ctx, q):
                 reject()
             if q.action == "share" and subject != row.owner:
                 reject()
-            if q.action == "inspect":
-                return row.view
-            if key in row.receipts:
+            if q.action == "lookup":
+                prior = row.receipts.get(key)
+                if not prior:
+                    return {"found": False}
+                if prior.get("activation") != digest_params(q.params):
+                    reject("IDEMPOTENCY_CONFLICT", "原启动参数不一致")
+                return {"found": True, "plan_id": q.params["plan_id"]}
+            if q.action != "inspect" and key in row.receipts:
                 old = row.receipts[key]
                 if old["intent"] != intent:
                     reject("IDEMPOTENCY_CONFLICT", "同一请求编号的参数已变化")
                 return old["response"]
+            if row.status == "active" and now_ms() - row.updated_at >= 1800000:
+                if q.action != "inspect":
+                    reject("PAUSED", "会话闲置已暂停，请刷新后继续")
+                # Pause by optimistic version, never rewind a concurrent action.
+                view = {**row.view, "status": "paused", "version": row.version + 1}
+                changed = db.execute(
+                    update(Simulation)
+                    .where(Simulation.id == sid, Simulation.version == row.version)
+                    .values(
+                        status="paused", version=row.version + 1, view=view, updated_at=now_ms()
+                    )
+                ).rowcount
+                if not changed:
+                    reject("VERSION_CONFLICT", "会话已变化，请刷新")
+                return view
+            if q.action == "inspect":
+                return row.view
             if row.version != q.version or row.status == "ended":
                 reject("VERSION_CONFLICT", "模拟会话已变化，请刷新")
             if row.status == "paused" and q.action not in {"resume", "end"}:
@@ -189,6 +216,8 @@ def run(ctx, q):
     response = bind_view(response, view["account_id"])
     response.update(session_id=sid, account_id=view["account_id"], version=version, status=status)
     receipts = {**receipts, key: dict(intent=intent, response=response)}
+    if q.action == "activate":
+        receipts[key]["activation"] = digest_params(q.params)
     if len(json.dumps(receipts)) > 4 * 1024**2 and status != "ended":
         reject("LIMIT", "会话存储已满")
     values = dict(

@@ -66,6 +66,28 @@ def inspect(db, acct, row, spec, at):
         blockers_now.append("MARKET_CLOSED")
     if not acct.enabled:
         blockers_now.append("ACCOUNT_DISABLED")
+    from .. import runtime_health
+    from ..trading.market_compute import covers
+
+    roles = ["trading_management"]
+    if symbol and covers(settings.oms_compute_pairs, acct.id, symbol):
+        roles.append("oms_compute")
+    workers = runtime_health.summary(db, roles, at=at)
+    management = workers[0]
+    progress = management.get("watermark") or {}
+    last = (progress.get("last_ok") or {}).get(acct.id)
+    if management.get("state") in ("stale", "missing") or (
+        row
+        and row.approved_version
+        and (
+            acct.id not in progress.get("healthy", [])
+            or not last
+            or not 0 <= at - last <= runtime_health.STALE_MS
+        )
+    ):
+        blockers_now.append("MANAGEMENT_STALE")
+    if len(workers) > 1 and workers[1].get("state") not in ("idle", "running", "ok"):
+        blockers_now.append("COMPUTE_STALE")
     current = {}
     if row and row.approved_version:
         plan = workflow.read(db, acct, only=row.id)
@@ -86,6 +108,11 @@ def inspect(db, acct, row, spec, at):
                     "touch_update",
                 )
             }
+            update = w.get("touch_update") or {}
+            if update.get("overdue_since") and market is True:
+                blockers_now.append("ROLL_OVERDUE")
+            if w.get("pending") and not update.get("last_confirmed_at"):
+                blockers_now.append("PENDING_UNVERIFIED")
             if w.get("minute_backlog"):
                 blockers_now.append("MINUTE_BACKLOG")
             orders = w.get("watch_orders") or []
@@ -95,6 +122,8 @@ def inspect(db, acct, row, spec, at):
                 blockers_now.append("STOP_MISSING")
             if not w.get("watch_reliable") or w.get("interruption"):
                 blockers_now.append("WATCH_UNVERIFIED")
+    if row and row.approved_version and not current:
+        blockers_now.append("WATCH_UNVERIFIED")
     if db.scalar(
         select(m.Command.id)
         .where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))
@@ -106,6 +135,12 @@ def inspect(db, acct, row, spec, at):
         stamp=stamp(acct),
         symbol=symbol,
         quote_at=quote and quote["observed_at"],
+        direction=spec.steps[0].intent.order_type if spec.steps else None,
+        timeframe=spec.steps[0].condition.signal.timeframe
+        if spec.steps and spec.steps[0].condition and spec.steps[0].condition.signal
+        else None,
+        inspected_at=last,
+        workers=[{k: w.get(k) for k in ("role", "checked_at", "state")} for w in workers],
         market_open=market,
         blockers=sorted(set(blockers_now)),
         workflow=current,
@@ -168,16 +203,32 @@ def freeze(db, acct, q):
         missing.append("账户未开启触价值守能力")
     if "COMMAND_PENDING" in check["blockers"]:
         missing.append("账户存在未决指令，需先核对")
+    own = set()
     if q.origin == "current":
         from .current import capture
 
         if not check["workflow"].get("watch_reliable") or "STOP_MISSING" in check["blockers"]:
             missing.append("当前票据或保护证据不完整")
         else:
-            capture(db, acct, row, data)
-    elif snap.get("orders"):
-        missing.append("存量票据及额度占用需核实")
+            own = capture(db, acct, row, data)
+            if q.candidate_version and not missing:
+                from .candidate import capture_candidate
+
+                capture_candidate(db, row, q.candidate_version, data)
+
     if missing:
+        return data
+    from ..trading.group_risk import exposure
+    from ..trading.ticket_terms import reserved_slots
+
+    try:
+        total, selected_risk = exposure(acct, own, at)
+        data["reserved_risk"] = str(total - selected_risk)
+        data["reserved_slots"] = (
+            len(snap["orders"]) - len(own) + reserved_slots(db, acct, row.id if row else None)
+        )
+    except CapabilityError:
+        missing.append("其他订单的风险或容量无法确认")
         return data
     from ..mt4_continuation import sources
     from ..trading.service import capture_sources, check_terminal
@@ -228,6 +279,7 @@ def freeze(db, acct, q):
         for b in bars
     ]
     data["spec"] = spec.model_dump(mode="json", exclude_unset=True)
+    data["spec"].pop("idea", None)
     data["spec"]["title"] = "Validation"
     s.PlanSpec.model_validate(data["spec"])
     if spec.entry_draft_v1:

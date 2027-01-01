@@ -4,8 +4,36 @@ import MobileSheet from "../MobileSheet";
 import { useTradingEnvironment } from "./environment";
 import type { Account, Plan } from "./trading";
 import "./validation.css";
+import { displayTime, displayOffset } from "../displayTime";
+import CandleSurface from "./CandleSurface";
+import type { PlanBar } from "./PlanCandleChart";
+import type { ExitLinePoint } from "./trading";
 
+const time = (at: number) => displayTime(at).replace(/ UTC[+-].*$/, "");
 const path = "/trading/validations";
+const issues: Record<string, string> = {
+  MANAGEMENT_STALE: "账户巡检未确认，请检查交易后台",
+  COMPUTE_STALE: "行情计算停滞，请检查计算服务",
+  STOP_MISSING: "存在无止损持仓，请先核对保护",
+  ROLL_OVERDUE: "已过换柱复核时间",
+  PENDING_UNVERIFIED: "挂单待确认",
+  QUOTE_STALE: "报价停更，请检查该品种行情",
+  BRIDGE_OFFLINE: "桥接离线",
+  SNAPSHOT_STALE: "快照已过期",
+  MARKET_CLOSED: "休市等待",
+  ACCOUNT_DISABLED: "交易许可关闭",
+  COMMAND_PENDING: "有未决指令，请先核对回执",
+  WATCH_UNVERIFIED: "值守情况待核实",
+  MINUTE_BACKLOG: "分钟数据积压",
+  PROTECTION_CHANGED: "保护与快照不符",
+  DEPENDENCY_PENDING: "等待下一次券商快照",
+  INSTRUMENT_CHANGED: "品种或交易权限已变化",
+  TRADING_ALLOWED: "券商交易权限关闭",
+  EA_ONLINE: "终端程序离线",
+  BROKER_ONLINE: "券商离线",
+  COMPLETE: "快照不完整",
+  SNAPSHOT_ERRORS: "快照存在异常",
+};
 const labels: Record<string, string> = {
   queued: "排队中",
   running: "正在验证",
@@ -16,11 +44,28 @@ const labels: Record<string, string> = {
   not_triggered: "未触发",
   empty: "无适用场景",
 };
+type Chart = {
+  bars: PlanBar[];
+  points: ExitLinePoint[];
+  frame: string;
+  digits: number;
+  start: number;
+};
 type Frame = {
+  bar?: PlanBar;
+  target?: { price: string };
+  bridge?: string;
   at: number;
   quote: { bid: string; ask: string };
   state: string;
   actions: { action: string }[];
+  receipts?: {
+    action: string;
+    state: string;
+    ticket?: string;
+    verified: boolean;
+    code?: string;
+  }[];
   orders: {
     ticket: string;
     status: string;
@@ -33,8 +78,13 @@ type Frame = {
 };
 type Report = {
   run_id: string;
+  replay_available?: boolean;
+  trace_expired?: boolean;
   plan_id?: string;
   version?: number;
+  candidate_version?: number;
+  affected?: number;
+  excluded_pending?: number;
   status: string;
   verdict?: string;
   created_at: number;
@@ -42,17 +92,20 @@ type Report = {
   error?: string;
   check: {
     symbol: string;
+    direction?: string;
+    timeframe?: string;
+    inspected_at?: number;
+    quote_at?: number;
     blockers: string[];
     checked_at: number;
     market_open?: boolean;
   };
   assumptions: string[];
   cases?: { code: string; title: string; reason: string; outcome: string }[];
+  chart?: Chart;
   evidence?: Frame[];
   next_offset?: number;
 };
-const time = (at: number) =>
-  new Date(at + 28800000).toISOString().slice(0, 19).replace("T", " ");
 const title = (r: Report) =>
   r.error || labels[r.verdict || r.status] || "读取报告";
 const waiting = (r?: Report) =>
@@ -62,6 +115,7 @@ type Props = {
   plan?: Plan;
   draft?: boolean;
   current?: boolean;
+  candidate?: boolean;
 };
 
 export default function PlanValidation(props: Props) {
@@ -80,7 +134,7 @@ export default function PlanValidation(props: Props) {
   );
 }
 
-function Panel({ account, plan, draft, current }: Props) {
+function Panel({ account, plan, draft, current, candidate }: Props) {
   const { api } = useTradingEnvironment();
   const [open, show] = useState(false),
     [report, set] = useState<Report>(),
@@ -127,6 +181,7 @@ function Panel({ account, plan, draft, current }: Props) {
         : {
             plan_id: plan!.id,
             version: current ? plan!.approved_version : plan!.version,
+            ...(candidate ? { candidate_version: plan!.version } : {}),
             ...(current
               ? {
                   origin: "current",
@@ -224,7 +279,9 @@ function Panel({ account, plan, draft, current }: Props) {
           }
         >
           <div className="oms-validation">
-            <small>隔离模拟 · 未向券商发单 · UTC+8</small>
+            <small>
+              隔离模拟 · 未向券商发单 · {displayOffset(report?.created_at)}
+            </small>
             {error && <p role="alert">{error}</p>}
             {busy && <small role="status">正在读取…</small>}
             {!report && !busy && (
@@ -236,7 +293,13 @@ function Panel({ account, plan, draft, current }: Props) {
                     key={r.run_id}
                     onClick={() => read(r.run_id)}
                   >
-                    {r.check.symbol} · {title(r)}
+                    {r.check.symbol}{" "}
+                    {r.check.direction?.startsWith("buy")
+                      ? "做多"
+                      : r.check.direction?.startsWith("sell")
+                        ? "做空"
+                        : ""}{" "}
+                    {r.check.timeframe} · {title(r)}
                     <small>
                       {time(r.created_at)} ·{" "}
                       {r.version ? "版本 " + r.version : "草稿"}
@@ -261,15 +324,33 @@ function Panel({ account, plan, draft, current }: Props) {
                   {report.check.symbol} · {title(report)}
                 </strong>
                 <small>
+                  {report.candidate_version && (
+                    <>
+                      假设调整 v{report.candidate_version} 获批 · 影响{" "}
+                      {report.affected} 票 · 不含 {report.excluded_pending} 余挂
+                      <br />
+                    </>
+                  )}
                   {report.version ? "版本 " + report.version : "草稿"} ·{" "}
                   {report.origin === "current" ? "从当前状态" : "从启动开始"} ·{" "}
                   {time(report.created_at)}
                 </small>
                 <p>
                   验证时检查 ·{" "}
-                  {report.check.market_open === false ? "闭市 · " : ""}
-                  {report.check.blockers.join("、") || "未发现阻断项"}
+                  {report.check.blockers
+                    .map((code) => issues[code] ?? code)
+                    .join("、") || "未发现阻断项"}
                 </p>
+                <small>
+                  报价{" "}
+                  {report.check.quote_at
+                    ? time(report.check.quote_at)
+                    : "待核实"}{" "}
+                  · 巡检{" "}
+                  {report.check.inspected_at
+                    ? time(report.check.inspected_at)
+                    : "待核实"}
+                </small>
                 <small>{report.assumptions.join(" · ")}</small>
                 {cases.map((c) => (
                   <button
@@ -301,10 +382,12 @@ function Panel({ account, plan, draft, current }: Props) {
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={busy}
+                      disabled={busy || report.replay_available === false}
                       onClick={() => launch(report.run_id)}
                     >
-                      按原输入复现
+                      {report.replay_available === false
+                        ? "原输入或构建已不可用"
+                        : "按原输入复现"}
                     </Button>
                   </>
                 )}
@@ -313,7 +396,20 @@ function Panel({ account, plan, draft, current }: Props) {
             {report && scenario && (
               <>
                 <strong>{cases.find((c) => c.code === scenario)?.title}</strong>
-                {!report.evidence?.length && <p>没有可核实的过程记录</p>}
+                {report.chart && !!report.evidence?.length && (
+                  <Exercise
+                    key={report.run_id + scenario + offset}
+                    chart={report.chart}
+                    frames={report.evidence}
+                  />
+                )}
+                {!report.evidence?.length && (
+                  <p>
+                    {report.trace_expired
+                      ? "过程记录已过留存期限"
+                      : "没有可核实的过程记录"}
+                  </p>
+                )}
                 {report.evidence?.map((f, i) => (
                   <details key={offset + i}>
                     <summary>
@@ -323,6 +419,14 @@ function Panel({ account, plan, draft, current }: Props) {
                       Bid {f.quote.bid} · Ask {f.quote.ask}
                     </small>
                     <small>{f.actions.map((a) => a.action).join(" · ")}</small>
+                    {f.receipts?.map((receipt, j) => (
+                      <small key={j}>
+                        #{receipt.ticket ?? "—"} · {receipt.action} ·{" "}
+                        {receipt.verified
+                          ? "回执已核实"
+                          : receipt.code || receipt.state}
+                      </small>
+                    ))}
                     {f.orders.map((o, j) => (
                       <p key={j}>
                         #{o.ticket} · {o.status} · {o.lots} 手<br />
@@ -356,5 +460,99 @@ function Panel({ account, plan, draft, current }: Props) {
         </MobileSheet>
       )}
     </>
+  );
+}
+
+function Exercise({ chart, frames }: { chart: Chart; frames: Frame[] }) {
+  const [i, move] = useState(0),
+    [ticket, select] = useState(""),
+    [failed, fail] = useState(false);
+  const frame = frames[i];
+  const selected =
+    frame.orders.find((o) => o.ticket === ticket) ?? frame.orders[0];
+  const candles = new Map(chart.bars.map((b) => [b.start, b]));
+  for (const step of frames.slice(0, i + 1))
+    if (step.bar) candles.set(step.bar.start, step.bar);
+  const bars = [...candles.values()];
+  const raw = [
+    { label: "目标", price: Number(frame.target?.price), color: "#a782cc" },
+    {
+      label: selected?.status === "pending" ? "在挂" : "成交",
+      price: Number(selected?.open_price),
+      color: "#4485dc",
+    },
+    { label: "SL", price: Number(selected?.sl), color: "#c55353" },
+    { label: "TP", price: Number(selected?.tp), color: "#09977c" },
+    { label: "退出", price: Number(selected?.close_price), color: "#a782cc" },
+  ].filter((l) => l.price > 0);
+  const levels = raw
+    .filter((l, index) => raw.findIndex((r) => r.price === l.price) === index)
+    .map((l) => ({
+      ...l,
+      label: raw
+        .filter((r) => r.price === l.price)
+        .map((r) => r.label)
+        .join(" / "),
+    }));
+  const points = chart.points.every((p) => candles.has(p.start))
+    ? chart.points
+    : undefined;
+  return (
+    <section aria-label="查看演练">
+      <strong>
+        {chart.frame} · {time(frame.at)}
+      </strong>
+      <small>{time(chart.start)} 起为模拟报价 · 按事件绘制 Bid</small>
+      <div className="validation-plot">
+        {failed ? (
+          "图表暂不可用，请查看下方逐票记录"
+        ) : (
+          <CandleSurface
+            bars={bars}
+            points={points}
+            digits={chart.digits}
+            levels={levels}
+            select={() => {}}
+            fail={() => fail(true)}
+          />
+        )}
+      </div>
+      {!points && <small>锚点超出当前图表范围</small>}
+      <input
+        type="range"
+        aria-label="演练事件"
+        min={0}
+        max={frames.length - 1}
+        value={i}
+        onChange={(e) => move(+e.target.value)}
+      />
+      <small>
+        第 {i + 1} / {frames.length} 个事件 ·{" "}
+        {frame.bridge === "disconnected"
+          ? "桥接中断"
+          : "Bid " + frame.quote.bid + " · Ask " + frame.quote.ask}
+      </small>
+      {selected && (
+        <select
+          aria-label="模拟票据"
+          value={selected.ticket}
+          onChange={(e) => select(e.target.value)}
+        >
+          {frame.orders.map((o) => (
+            <option key={o.ticket} value={o.ticket}>
+              #{o.ticket} · {o.lots} 手
+            </option>
+          ))}
+        </select>
+      )}
+      {frame.target && <small>趋势线目标 {frame.target.price}</small>}
+      {selected && (
+        <small>
+          {selected.status === "pending" ? "在挂" : "成交"}{" "}
+          {selected.open_price} · SL {selected.sl} · TP {selected.tp || "—"}
+          {selected.close_price && " · 平 " + selected.close_price}
+        </small>
+      )}
+    </section>
   );
 }

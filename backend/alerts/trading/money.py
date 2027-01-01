@@ -38,3 +38,10 @@ def reserved_fee(account, order, at):
     floor = minimum(account, order["symbol"])
     native = max(floor, Decimal(rate or 0) * Decimal(order["lots"]), -Decimal(order.get("commission") or 0))
     return native * usd_rate(account, at) if native else Decimal(0)
+
+
+def frozen_exposure():
+    """Additional occupied USD risk only in a virtual clock context."""
+    from ..storage import _simulation_clock
+
+    return max(Decimal(0), getattr(_simulation_clock.get(), "reserved_risk", Decimal(0)))

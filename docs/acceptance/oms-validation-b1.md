@@ -31,3 +31,10 @@
 - 后端 `pytest backend/tests/test_validation.py backend/tests/test_oms_lab.py backend/tests/test_simulation_sessions.py backend/tests/test_trading_mcp.py` 首轮 33 项通过。独立审查后增加并发限制、来源检查、过期快照拒绝及字段白名单，单跑 test_validation.py 共 4 项通过。已覆盖当前挂单或持仓冻结、非样例行情标识、逐票保本及平仓核对、只读授权、原计划不变、重复提交、撤权拒读。使用真实隔离子进程运行合成输入。
 - 前端 `npm run build:ui` 和 `MOBILE_WATCH_R6=1 node tests/mobile-trading.browser.cjs` 通过。合成接口验证从计划管理提交、轮询、展开场景和从记录重新读取。截图位于本机 artifacts/v215/out/check3/watch-validation.png。浏览器使用合成响应，尚不能证明开发实例接口联通。
 - 尚待完成候选保护、账户多计划占用、图表、极端轨迹、留存和性能等专项。缺少可独立核对的 ATR 序列时不宣称改价正确。未触及真实账户交易或外发通知。
+
+### B3 复核增量
+
+- 审阅中的持仓保护候选只在隔离副本执行原有 preview 和 apply。合成三票止盈从 1.10800 调到 1.10900，副本在新价结束，原计划仍为 v1、原票 TP 保持不变，v2 未批准。当前票据之外另放一张模拟票，校验额度和票数保留且未复制该票号。
+- 复用 CandleSurface 和页面时区显示逐事件轨迹，按票选择，报告时间轴可定位平仓。浏览器合成截图位于 artifacts/v215/out/check4/validation-chart.png。现况检查与模拟结论分列。
+- 独立审查反馈已处理过期版本、来源选择、券商限制、冻结字段及并发闸门。临时目录同用户最多同时运行两个隔离子进程。仅在读取或操作时检查闲置，30 分钟暂停。运行输入保存 7 天、完整轨迹 30 天，过期后按提交触发限量回收，保留结论和原因。执行前后均复核源账户授权。
+- 本机隔离回归 test_validation、test_oms_lab、test_simulation_sessions 合跑 13 项通过。新增过期回收和启动回执查询后，test_validation 与 test_simulation_sessions 复测 6 项通过。test_validation 与 test_trading_watch_r6 合跑 43 项通过。各轮有重叠，不累计作验收数。首次快速演练约 14 秒，复用首挂后账本快照后两次单测约 7.1、8.4 秒，仍超过预期，未作为开发实例 P95 签收。
