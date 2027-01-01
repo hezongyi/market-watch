@@ -135,6 +135,7 @@ type Report = {
     inspected_at?: number;
     quote_at?: number;
     blockers: string[];
+    stamp?: { captured_at: number };
     checked_at: number;
     market_open?: boolean;
   };
@@ -238,6 +239,7 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
         : mode === "account"
           ? {
               snapshot: {
+                guard: account.validation_guard,
                 generation: account.generation,
                 sequence: account.sequence,
                 captured_at: account.snapshot.captured_at,
@@ -253,6 +255,7 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                   ? {
                       origin: "current",
                       snapshot: {
+                        guard: account.validation_guard,
                         generation: account.generation,
                         sequence: account.sequence,
                         captured_at: account.snapshot.captured_at,
@@ -489,6 +492,11 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                       · {time(report.created_at)}
                     </small>
                     <p>
+                      {report.check.stamp?.captured_at && (
+                        <small>
+                          快照 {time(report.check.stamp.captured_at)} ·{" "}
+                        </small>
+                      )}
                       验证时检查 ·{" "}
                       {report.check.blockers
                         .map((code) => issues[code] ?? code)

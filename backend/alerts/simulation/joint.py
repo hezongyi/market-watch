@@ -8,13 +8,13 @@ from sqlalchemy import select
 from .. import storage as st
 from ..trading import models as m
 from ..trading.domain import digest, fail
-from .freeze import freeze, stamp
+from .freeze import compatible, freeze, stamp
 
 DIRECTORY = {"L04": "联合额度与归属", "L05": "未决与保护优先", "L07": "多档跳价风险"}
 
 
 def capture_account(db, acct, q):
-    if q.snapshot.model_dump() != stamp(acct):
+    if not compatible(db, acct, q.snapshot):
         fail("VERSION_CONFLICT", "账户快照已变化，请刷新")
     at = st.now_ms()
     plans = db.scalars(
@@ -39,7 +39,11 @@ def capture_account(db, acct, q):
             continue
         target = q.model_copy(
             update=dict(
-                plan_id=row.id, version=row.approved_version, mode="quick", origin="current"
+                plan_id=row.id,
+                version=row.approved_version,
+                mode="quick",
+                origin="current",
+                snapshot=type(q.snapshot)(**stamp(acct)),
             )
         )
         data = freeze(db, acct, target, at=at, namespace=f"{i + 1}-", ownership=covered)
@@ -222,11 +226,10 @@ def full_entry(data, orders):
 
     spec = data["spec"]
     intent = spec["steps"][0]["intent"]
-    return (
-        all(o["status"] == "pending" and o["symbol"] == intent["symbol"] for o in orders)
-        and split_matches(
-            orders, Decimal(intent["lots"]), spec["entry_policy"]["parts"], data["contract"]
-        )
+    return all(
+        o["status"] == "pending" and o["symbol"] == intent["symbol"] for o in orders
+    ) and split_matches(
+        orders, Decimal(intent["lots"]), spec["entry_policy"]["parts"], data["contract"]
     )
 
 
