@@ -875,7 +875,7 @@ const server = http.createServer(async (req, res) => {
      ticket:String(i+1),symbol:'EURUSD',status:'position',order_type:'sell',open_price,
      lots:i===2?'0.04':'0.03',sl:i?'1.06500':'1.06250',tp:['1.06000','1.05900','1.05800'][i],
      profit:'1',commission:'-0.1',swap:'0'}));
-   const wf={group:'watching',positions:3,pending:1,in_flight:[],next:[],as_of:at,phase:'managed',
+   const wf={created_at:Date.UTC(2025,0,1,1,2),group:'watching',positions:3,pending:1,in_flight:[],next:[],as_of:at,phase:'managed',
      running:true,managing:true,remaining:'0.10',freshness:'fresh',watch_verified_at:at,watch_reliable:true,
      watch_orders:[...orders,{...orders[0],ticket:'4',status:'pending',order_type:'sell_stop',open_price:'1.06270'}]};
    const signed={...spec,schema_version:2,entry_policy:{mode:'touch_v1',parts:4},
@@ -888,11 +888,10 @@ const server = http.createServer(async (req, res) => {
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    const card=trade.locator('[data-trading-group=watch] .oms-ticket-card');
-   for(const text of ['1.06239','1.06425','1.05890','2.70 USD','1.06270'])await expect(card).toContainText(text);
-   await expect(trade.locator('.watch-health,.watch-issue')).toHaveCount(0);
-   const prices=card.locator('.watch-prices').first().locator(':scope > span');
-   await expect(prices.nth(1)).toHaveCSS('text-align','center');
-   await expect(prices.last()).toHaveCSS('text-align','end');
+   await expect(card).toContainText('2.70 USD');
+   await expect(trade.locator('.watch-health,.watch-issue,.watch-prices')).toHaveCount(0);
+   await expect(trade.locator('.watch-unit')).toContainText('UTC+8');
+   await expect(trade.locator('.watch-dates time')).toHaveText('2025-01-01 09:02');
    for(const name of ['持仓','挂单','全部']){
      await trade.locator('.watch-filters').getByRole('button',{name,exact:true}).click();
      await expect(card).toHaveCount(1);
@@ -961,6 +960,8 @@ const server = http.createServer(async (req, res) => {
      if(pending){
        await expect(dialog().getByRole('button',{name:'查看挂单',exact:true})).toBeVisible();
      }else{
+       for(const value of ['1.06239','1.06425','1.05890'])
+         await expect(dialog().locator('.watch-hero .watch-prices')).toContainText(value);
        await expect(dialog().locator('.watch-hero')).toContainText('止损均价 1.06425');
        await expect(dialog().locator('.watch-hero')).not.toContainText('等待挂单成交');
        await expect(dialog().getByRole('button',{name:'查看持仓 · 3'})).toBeVisible();
@@ -1009,6 +1010,17 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.getByText(/桥接离线/)).toHaveCount(0,{timeout:15000});
    await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
    assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
+   assert.deepEqual(errors,[]);
+   account.plans=[{...active,state:'completed',workflow:{...wf,group:'ended',phase:'completed',
+     outcome_code:'closed',ended_at:Date.UTC(2026,1,3,2,0),positions:0,pending:0,watch_orders:[],running:false,managing:false}}];
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await expect(trade.locator('.watch-unit')).toContainText('UTC+8');
+   await expect(trade.locator('.watch-result')).toContainText('平仓 0.15 手 · 3 笔');
+   await expect(trade.locator('.watch-dates time')).toHaveText(['2025-01-01 09:02','2026-02-03 10:00']);
+   await page.setViewportSize({width:320,height:700});
+   await page.evaluate(()=>document.documentElement.style.fontSize='150%');
+   assert.ok(await trade.locator('.watch-dates').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
    assert.deepEqual(errors,[]);
    console.log('R6 watch route passed');
    return;

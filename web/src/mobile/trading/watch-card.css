@@ -1,8 +1,6 @@
 .watch-proof { display:flex; gap:6px; align-items:center; }
 .watch-issue { color:var(--warning); font-size:.9rem; overflow-wrap:anywhere; }
 [data-watch-row=true] .oms-ticket-block { gap:4px; }
-[data-watch-row=true] .watch-prices > :nth-child(2) { text-align:center; }
-[data-watch-row=true] .watch-prices > :last-child { text-align:end; }
 .watch-unit { margin-left:auto; font-size:.9rem; font-weight:450; color:var(--muted); }
 .watch-filters { margin-bottom:8px; display:flex; flex-wrap:wrap; gap:5px; }
 .trading-page .watch-filters button { border:0; border-radius:9px; min-height:36px; height:auto; padding:5px 10px; font-size:.92rem; line-height:1.5; color:var(--muted); background:var(--surface); }
@@ -14,8 +12,6 @@
 .trading-page [data-watch-row=true] .plan-status { font-size:.89rem; font-weight:560; line-height:1.5; }
 .trading-page [data-watch-row=true] .oms-ticket-block,.trading-page .watch-result { font-size:.96rem; line-height:1.5; color:var(--muted); }
 [data-watch-row=true] .oms-ticket-block .plan-line b,.watch-result b { font-size:1.04rem; font-weight:700; }
-[data-watch-row=true] .watch-prices { font-size:.84643rem; font-weight:450; line-height:1.32; }
-[data-watch-row=true] .watch-prices b { font-size:.96rem; font-weight:560; }
 .oms-ticket-card,.oms-ticket-block { display:grid; gap:6px; min-width:0; width:100%; overflow-wrap:anywhere; font-size:.91rem; font-variant-numeric:tabular-nums; color:var(--muted); line-height:1.4; }
 .oms-ticket-block + .oms-ticket-block { border-top:1px solid var(--line); padding-top:7px; }
 .oms-ticket-block .plan-line { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; }
@@ -81,4 +77,10 @@
 .trading-page .watch-filters button,.trading-page button[data-watch-row=true] { font-family:inherit; font-variant-numeric:tabular-nums; }
 .trading-page [data-watch-row=true] .plan-instrument { letter-spacing:.0130714rem; color:var(--text); }
 .trading-page [data-watch-row=true] .plan-instrument > span { color:var(--muted); }
-.trading-page .watch-result time { font-size:.89rem; font-weight:450; line-height:1.5; }
+.trading-page .watch-dates {
+  display:flex; flex-wrap:wrap; width:100%; gap:2px 8px; margin-top:2px;
+  font-size:.82rem; line-height:1.35; font-weight:400; color:var(--muted);
+  font-variant-numeric:tabular-nums;
+}
+.trading-page .watch-dates time { white-space:nowrap; }
+.trading-page .watch-dates time + time { margin-left:auto; }

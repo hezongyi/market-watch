@@ -6,9 +6,30 @@ import { useEffect, useState } from "react";
 import { logTradingReadFailure } from "./trading";
 import { StatusMark } from "./PlanStatusHelp";
 import { Button } from "../components/ui/button";
-import { displayTime } from "../displayTime";
+import { displayOffset, displayTime, displayZone } from "../displayTime";
+import { clockTime, dayKey } from "../../time/chartTime";
+import { decimalUnits, fixedUnits } from "../decimalMath";
 import { minuteWarning, planPresentation, versionNote } from "./planPresentation";
 import type { Plan } from "./trading";
+
+function PlanTime({at,label}:{at?:number|null;label:string}) {
+  const zone=displayZone();
+  const value=at ? dayKey(at,zone)+" "+clockTime(at,zone,false) : "—";
+  return <time aria-label={label+" "+value}>{value}</time>;
+}
+
+function closedVolume(record?:PlanHistory) {
+  const orders=record?.orders.filter(o=>o.kind==="closed");
+  if(!orders?.length || record?.order_count!==record?.orders.length ||
+    new Set(orders.map(o=>o.id)).size!==orders.length) return "平仓量待核实";
+  let total=0n;
+  for(const order of orders) {
+    const lots=decimalUnits(order.lots??"",10);
+    if(!lots)return "平仓量待核实";
+    total+=lots;
+  }
+  return "平仓 "+fixedUnits(total,10).replace(/(\.\d{2}\d*?)0+$/, "$1")+" 手 · "+orders.length+" 笔";
+}
 
 export default function TradingPlanList({
   plans,account,stale=false,refresh,online=true,
@@ -66,6 +87,7 @@ export default function TradingPlanList({
   useEffect(() => {
     if (invalid || unresolved) logTradingReadFailure("计划状态", "发现未识别的计划分组或阶段，已标记待核对");
   }, [invalid, unresolved]);
+  const zoneGroup=rows.some(r=>r.group==="watch")?"watch":rows.some(r=>r.group==="attention")?"attention":"ended";
   function section(group: string, title: string) {
     const items = rows.filter((row) => row.group === group);
     const ordered = items.every((row) => !!row.plan.workflow);
@@ -91,11 +113,13 @@ export default function TradingPlanList({
       const outdated=compact && !watchCurrent(p,stale);
       const closed=account?.watch_v1 && group==="ended" && row.key==="closed";
       const record=closed && history?.key===historyKey ? history.items?.find(item=>item.plan_id===p.id) : undefined;
-      const net=record?.net_complete && !record.voided && record.orders?.every(o=>o.account_id===account?.id) ? record.net : null;
+      const validRecord=record && !record.voided && record.orders?.every(o=>o.account_id===account?.id) ? record : undefined;
+      const net=validRecord?.net_complete ? validRecord.net : null;
+      const dated=account?.watch_v1 && (group==="watch"||group==="ended");
       const revision = versionNote(p);
       const progress=p.entry_progress??p.workflow?.touch_progress;
       return (
-        <Button variant="ghost" key={p.id} className="trading-plan-row" data-watch-row={account?.watch_v1 && (group==="watch"||closed)} onClick={() => open(p)}>
+        <Button variant="ghost" key={p.id} className="trading-plan-row" data-watch-row={dated} onClick={() => open(p)}>
           <span className="plan-line">
             <span className="plan-instrument">
               <strong>{step?.intent.symbol || p.spec.title}</strong>
@@ -107,12 +131,12 @@ export default function TradingPlanList({
           </span>
           {issue&&<span className="watch-issue">{issue}</span>}
           {closed&&<span className="plan-line watch-result">
-            <time>{row.at?displayTime(row.at,true):"结束时间待核对"}</time>
+            <span>{closedVolume(validRecord)}</span>
             {net!=null?<b className={Number(net)<0?"trade-loss":Number(net)>0?"trade-gain":""}>{Number(net)>0?"+":""}{money(net)}</b>:<span>净盈亏待核实</span>}
           </span>}
           {!closed&&!compact&&<span className="plan-line plan-detail">
             <span>{row.detail}</span>
-            {row.at ? <time>{displayTime(row.at, true)}</time> : row.risk && <span>风险上限 ${row.risk}</span>}
+            {row.at && !dated ? <time>{displayTime(row.at, true)}</time> : row.risk && <span>风险上限 ${row.risk}</span>}
           </span>}
           {account?.watch_v1&&<WatchCard account={account} plan={p} stale={stale} compact={compact}/>}
           {p.workflow?.minute_backlog && <span className="plan-supplement">{minuteWarning(p.workflow)}</span>}
@@ -121,6 +145,10 @@ export default function TradingPlanList({
           {((!closed&&!compact&&row.volume) || row.note) && (
             <span className="plan-supplement">{[!compact&&row.volume, row.note].filter(Boolean).join(" · ")}</span>
           )}
+          {dated&&<span className="watch-dates">
+            <PlanTime at={p.workflow?.created_at} label="创建时间"/>
+            {group==="ended"&&<PlanTime at={row.at} label="结束时间"/>}
+          </span>}
           <span className="sr-only">{p.spec.title}</span>
         </Button>
       );
@@ -130,8 +158,10 @@ export default function TradingPlanList({
       <section data-trading-group={group} className="plan-group">
         <h3>
           {title} <small>{invalid ? "待确认" : (counts?.[scope] ?? (countReady ? items.length : "…"))}</small>
-          {account?.watch_v1&&group==="ended"&&<span className="watch-unit">已实现净盈亏 · {account.identity.currency}</span>}
-          {account?.watch_v1&&group==="watch"&&<span className="watch-unit">净浮盈亏 · {account.identity.currency}</span>}
+          {account?.watch_v1&&(group!=="attention"||zoneGroup===group)&&<span className="watch-unit">
+            {[group==="watch"?"净浮盈亏":group==="ended"?"已实现净盈亏":null,
+              group!=="attention"&&account.identity.currency,zoneGroup===group&&displayOffset()].filter(Boolean).join(" · ")}
+          </span>}
         </h3>
         {account?.watch_v1&&group==="watch"&&<div className="watch-filters">
           {["","position","pending"].map((v,i)=><Button key={v} aria-label={["全部","持仓","挂单"][i]} variant="ghost" aria-pressed={filter===v} onClick={()=>setFilter(v)}>{["全部","持仓","挂单"][i]} {items.filter(r=>!v||r.plan.workflow?.watch_orders?.some(o=>o.status===v)).length}</Button>)}

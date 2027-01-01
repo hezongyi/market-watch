@@ -82,12 +82,12 @@ export function WatchCard({account,plan,stale,detail=false,hero=false,compact=fa
           </span>}
           <span className="plan-line"><span>{position?"持仓":"已挂"} {total.lots} 手 · {rows.length} 笔</span>
             {position&&<b className={amount==null?"":Number(amount)<0?"trade-loss":"trade-gain"}>{amount==null?"费用待核实":<>{Number(amount)>0?"+":""}{money(amount)}<span className={detail?"":"sr-only"}> {account.identity.currency}</span></>}</b>}</span>
-          <span className="watch-prices"><span>{position?"入场":"挂单"}均价<b>{total.entry.value}</b></span>
+          {detail&&<span className="watch-prices"><span>{position?"入场":"挂单"}均价<b>{total.entry.value}</b></span>
             <span>止损均价<b>{missing.length?"未全覆盖":total.sl.value}</b></span>
-            <span>止盈均价<b>{total.tp.value}</b></span></span>
+            <span>止盈均价<b>{total.tp.value}</b></span></span>}
           {(detail||missing.length>0||total.tp.count>0&&total.tp.count<rows.length)&&<span className="watch-proof"><ShieldCheck size={15}/>{live?"券商已核实":"上次快照"} · 止损 {total.sl.count}/{rows.length} 笔{total.tp.count>0&&total.tp.count<rows.length?" · 止盈覆盖 "+total.tp.covered+" / "+total.lots+" 手":""}</span>}
         </>}
-        {!position&&w.touch_update?.target?.price&&<span>趋势线目标 {w.touch_update.target.price} · 以实挂为准</span>}
+        {detail&&!position&&w.touch_update?.target?.price&&<span>趋势线目标 {w.touch_update.target.price} · 以实挂为准</span>}
         {detail&&!hero&&!position&&rows.map(o=>{
           const buy=o.order_type==="buy_stop";
           const delta=(buy?Number(o.open_price)-Number(quote?.ask):Number(quote?.bid)-Number(o.open_price))/distanceSize(symbol);
@@ -97,6 +97,6 @@ export function WatchCard({account,plan,stale,detail=false,hero=false,compact=fa
         })}
       </span>;
     })}
-    {(detail||(!compact&&!live)||!w.watch_orders.some(o=>o.status==="position"))&&<span className="watch-time">{live?"核实":"上次快照 · 当前待核实"} {w.watch_verified_at?elapsed(w.watch_verified_at):"—"}</span>}
+    {(detail||(!compact&&!live))&&<span className="watch-time">{live?"核实":"上次快照 · 当前待核实"} {w.watch_verified_at?elapsed(w.watch_verified_at):"—"}</span>}
   </span>;
 }
