@@ -39,4 +39,4 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError("Preserve validation evidence")
+    raise RuntimeError("Use application rollback to preserve validation evidence")
