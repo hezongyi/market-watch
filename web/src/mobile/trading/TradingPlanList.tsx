@@ -1,7 +1,7 @@
 import {api} from "../../api";
 import type {PlanHistory} from "./PlanHistoryPanel";
 import {money, price} from "./format";
-import { WatchCard, watchCurrent, watchIssue } from "./WatchCard";
+import { WatchCard, watchCurrent, watchIssue, workerDelayed } from "./WatchCard";
 import { useEffect, useState } from "react";
 import { logTradingReadFailure } from "./trading";
 import { StatusMark } from "./PlanStatusHelp";
@@ -87,6 +87,7 @@ export default function TradingPlanList({
         !p.workflow.position_conflict && !p.workflow.reconnecting;
       const issue=account?.watch_v1 && group!=="ended" && (group==="watch" || p.workflow?.running || p.workflow?.watch_orders?.length)
         ? watchIssue(account,p,stale) : "";
+      const warning=compact && account && workerDelayed(account) ? "巡检待核实" : "";
       const outdated=compact && !watchCurrent(p,stale);
       const closed=account?.watch_v1 && group==="ended" && row.key==="closed";
       const record=closed && history?.key===historyKey ? history.items?.find(item=>item.plan_id===p.id) : undefined;
@@ -102,7 +103,7 @@ export default function TradingPlanList({
               {side === "sell" && <b className="trade-loss">↘ 空</b>}
               {frame&&<span>{frame}</span>}
             </span>
-            {outdated?<span className="plan-status" data-tone="blocked">快照待核实</span>:<StatusMark code={row.key} />}
+            {outdated||warning?<span className="plan-status" data-tone="blocked">{outdated?"快照待核实":warning}</span>:<StatusMark code={row.key} />}
           </span>
           {issue&&<span className="watch-issue">{issue}</span>}
           {closed&&<span className="plan-line watch-result">

@@ -42,9 +42,14 @@ export function WatchWarnings({account}:{account:Account}) {
   const issues=[];
   if(!s.ea_online || !s.broker_online) issues.push("桥接离线");
   if(!s.complete) issues.push("订单快照不完整");
-  if(!recent(account.watch_health?.worker)) issues.push("执行进程待核实");
+  // A delayed refresh is marked in place on each active row. A missing server heartbeat is account-wide.
+  if(!account.watch_health?.worker) issues.push("执行进程待核实");
   if(account.watch_health?.notifications==="delivery_error") issues.push("执行通知投递失败");
   return issues.length ? <p className="trading-notice" role="status">{issues.join(" · ")}</p> : null;
+}
+
+export function workerDelayed(account:Account) {
+  return !!account.watch_health?.worker && !recent(account.watch_health.worker);
 }
 
 export function watchCurrent(plan:Plan,stale:boolean) {
