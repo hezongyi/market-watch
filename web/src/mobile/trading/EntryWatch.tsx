@@ -1,3 +1,4 @@
+import PlanNextCard, {type NextProps} from "./PlanNextCard";
 import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { displayLocalTime, displayTime } from "../displayTime";
@@ -18,11 +19,12 @@ type Props = {
   live: boolean;
   pending: boolean;
   header: ReactNode;
+  nextCard?:NextProps;
   ticketSummary?: ReactNode;
   summary(spec: Spec): ReactNode;
 };
 
-export default function EntryWatch({account, plan, step, live, pending, header, ticketSummary, summary}: Props) {
+export default function EntryWatch({account, plan, step, live, pending, header, ticketSummary, summary,nextCard}: Props) {
   const [expanded, setExpanded] = useState("");
   const spec = plan.approved_spec!;
   const order = step.intent;
@@ -116,7 +118,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const gap = base && preview.stop>0 ? (preview.stop-Number(base))/distanceSize(symbol) : undefined;
   const timing = frozen?.execution_deadline ?? (active ? closeAt : undefined);
   const title = frozen ? "执行窗口截止" : waiting ? "下次重试" : "下次评估";
-  return <div className="oms-overview entry-watch" aria-label="入场值守">
+  const original = (
     <section className="hero watch-card" aria-label="计划状态">
       {ticketSummary?<div className="watch-block">{header}</div>:header}
       {spec.entry_policy?.mode==="touch_v1"&&<div className="watch-line">
@@ -140,7 +142,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
           <span><small>{rolling?"目标试算":frozen?"触发门槛":trend?"参考门槛":"参考入场"}</small><strong>{px(entry)}</strong></span>
           <span><small>{rolling?"距实挂":"距门槛"}</small><strong>{rolling&&distance<=0?"待核对":Number.isFinite(distance)&&entry>0?distance.toFixed(1)+" "+distanceUnit(symbol):"—"}</strong></span>
         </div>
-        {source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}
+        {!nextCard && source && live && <EntryChart symbol={symbol} timeframe={frame} ruleFrame={frame} side={side}
           bars={chart.bars} previous={chart.previous} loadError={chart.failed} empty={chart.empty} retry={chart.retry}
           points={trend?points:undefined} source={source} tick={tick} context={plan.id+":"+plan.approved_version}
           broker={broker} execution={rolling ? {side:ask?"Ask":"Bid",price:currentPrice}:undefined}
@@ -195,7 +197,11 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
           {spec.entry_deadline && <div><dt>入场截止</dt><dd>{displayTime(spec.entry_deadline,true)}</dd></div>}
         </dl>
       </details>
-    </section>
+    </section>);
+  return <div className="oms-overview entry-watch" aria-label="入场值守">
+    {nextCard?<><PlanNextCard {...nextCard} chart={chart}/>
+      <details className="watch-checks"><summary>入场依据与券商核对<ChevronRight size={16}/></summary>{original}</details>
+    </>:original}
     <div className="spread"><strong>计划规则</strong><small>当前 v{plan.approved_version}</small></div>
     <section className="group">
       {modules.map(([key,title,Icon])=>{

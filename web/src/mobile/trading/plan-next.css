@@ -1,0 +1,123 @@
+.plan-sheet .oms-overview .plan-next-card {
+  .next-head {
+    padding: 12px 16px 0;
+    gap: 4px 10px;
+  }
+  .next-head .oms-current-status {
+    margin-left: auto;
+  }
+  .kicker[data-steady="true"] {
+    color: var(--up);
+  }
+  .kicker[data-steady="true"] .pulse {
+    background: var(--up);
+  }
+  .focus {
+    padding-top: 0;
+  }
+  .focusTitle {
+    line-height: 1.36;
+    text-wrap: balance;
+  }
+  .focusTitle svg,
+  .metrics svg {
+    flex: none;
+    color: var(--muted);
+  }
+  .next-condition + .next-condition {
+    margin-top: 4px;
+  }
+  .next-chart:not([data-slot]) {
+    width: 100%;
+    display: block;
+    padding: 0 14px 14px;
+    margin: 0;
+  }
+  .next-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.84em;
+    color: var(--muted);
+    margin-bottom: 7px;
+  }
+  .next-meta svg:last-child {
+    margin-left: auto;
+  }
+  .entry-plot {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin: 0;
+  }
+  .entry-plot g:not([data-level]) text {
+    paint-order: stroke;
+    stroke: var(--surface);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+  }
+  button.next-empty:not([data-slot]) {
+    width: 100%;
+    color: var(--muted);
+    text-align: center;
+    padding: 16px;
+    font-size: 0.9em;
+  }
+  button.metrics:not([data-slot]) {
+    align-items: center;
+  }
+  .metrics strong {
+    font-size: 0.98em;
+    white-space: normal;
+  }
+  .metrics small {
+    font-size: 0.85em;
+  }
+  @container (max-width:22em) {
+    .metrics strong {
+      font-size: 0.9em;
+    }
+    button.metrics:not([data-slot]) {
+      padding-inline: 10px;
+      gap: 4px;
+    }
+    .focusTitle {
+      font-size: 1.5em;
+    }
+  }
+  @container (max-width:20em) {
+    .metrics span:nth-child(3) {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .focusTitle {
+      font-size: 1.25em;
+    }
+  }
+}
+
+.mobile-controls .plan-sheet .plan-next-card .oms-status-trigger[data-slot] {
+  min-height: 24px;
+  height: auto;
+  margin-block: 0;
+  padding-block: 0;
+}
+.mobile-controls .plan-sheet .plan-next-card .oms-status-trigger .plan-status {
+  font-size: 0.9em;
+}
+.plan-next-card .next-head:has(.blue) .oms-status-trigger .plan-status {
+  display: none;
+}
+.plan-sheet .oms-overview .plan-next-card .next-head:has(.blue) .oms-current-status {
+  margin-left: 0;
+  margin-right: auto;
+}
+.plan-next-card .next-review {
+  padding: 0 16px 12px;
+  color: var(--muted);
+  font-size: 0.92em;
+}
+.plan-next-card .next-review p {
+  margin: 0 0 6px;
+}

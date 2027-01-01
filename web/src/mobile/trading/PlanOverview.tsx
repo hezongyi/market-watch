@@ -49,8 +49,8 @@ function describe(rule:RuleFact,plan:Plan) {
   if(i.sl_policy==="entry_break_even_v1")return "移至保本";
   return rule.label;
 }
-function targetR(rule:RuleFact,plan:Plan) {
-  const c=plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
+export function targetR(rule:RuleFact,plan:Plan) {
+  const c=plan.workflow?.next?.find(n=>n.step_id===rule.step_id)?.condition ?? plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
   return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
 }
 type Navigate = (page: PlanPage, query?: URLSearchParams) => void;

@@ -38,20 +38,26 @@ type Props = {
   pick?: () => void;
 };
 
-function Plot({ bars, broker, execution, highlight, preview, points, stopFrame, large = false }: Props & { large?: boolean; highlight?: number }) {
+type PlotProps = Pick<Props, "bars" | "broker" | "execution" | "points" | "stopFrame"> & {
+  preview: Partial<EntryPreview> & { digits: number };
+  planLevels?: { price:number; label:string; color:string }[];
+  large?: boolean;
+  highlight?: number;
+};
+export function Plot({ bars, broker, execution, highlight, preview, points, stopFrame, planLevels, large = false }: PlotProps) {
   const { colors } = usePalette();
   if (!bars?.length) return null;
   const rows = bars.slice(-36);
   const first = bars.length - rows.length;
-  const { entry, stop, take, digits } = preview;
-  const levels = [
+  const { entry = 0, stop = 0, take = 0, digits } = preview;
+  const levels = (planLevels ?? [
     ...(broker?[{price:Number(broker.price),label:"已挂",color:"var(--up)"},
       {price:Number(broker.sl),label:"原损",color:"var(--down)"}]:[]),
     ...(execution?[{price:execution.price,label:execution.side,color:"var(--accent)"}]:[]),
     { price: entry, label: execution?"目标":points ? "参考" : "入场", color: "var(--accent)" },
     { price: stop, label: "止损", color: "var(--down)" },
     { price: take, label: "止盈", color: "var(--up)" },
-  ]
+  ])
     .filter((l) => l.price > 0 && Number.isFinite(l.price))
     .sort((a, b) => b.price - a.price);
   const marks = points?.map((p) => bars.findIndex((bar) => bar.start === p.start)) ?? [];
@@ -74,7 +80,7 @@ function Plot({ bars, broker, execution, highlight, preview, points, stopFrame, 
       className="entry-plot"
       style={{ background: colors.paper, borderRadius: 8 }}
       role="img"
-      aria-label={highlight ? "K 线与初始止损参考价" : "已收盘 K 线与入场参考价"}
+      aria-label={planLevels ? "已收盘 K 线与计划关键价位" : highlight ? "K 线与初始止损参考价" : "已收盘 K 线与入场参考价"}
     >
       {[1, 2, 3, 4].map((i) => (
         <path key={i} d={"M0 " + (h * i) / 5 + "H320"} stroke={colors.grid} opacity=".45" />

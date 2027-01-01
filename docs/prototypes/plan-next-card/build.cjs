@@ -25,16 +25,6 @@ async function build() {
       {
         name: "preview-plot",
         setup(b) {
-          b.onLoad({ filter: /\/EntryChart\.tsx$/ }, ({ path }) => {
-            // Only extend the input levels. Keep the actual plot geometry, label placement and trend projection.
-            const src = read(path);
-            const extended = src.replace(
-              /const levels = \[[\s\S]+?\]\s*\.filter\(\(l\) => l.price/,
-              "const levels = preview.planLevels.filter((l) => l.price",
-            );
-            assert(extended.includes("preview.planLevels"));
-            return { contents: extended + "\nexport { Plot }", loader: "tsx" };
-          });
           b.onResolve({ filter: /^\./ }, (a) => {
             const f = path.resolve(a.resolveDir, a.path);
             for (const ext of [".tsx", ".ts"])
@@ -63,7 +53,7 @@ async function build() {
       );
     const props = chartData(scene);
     let markup = renderToStaticMarkup(
-      createElement(Plot, { ...props, large: large || props.preview.planLevels.length > 5, stopFrame: scene.frame }),
+      createElement(Plot, { ...props, planLevels: props.preview.planLevels, large: large || props.preview.planLevels.length > 5, stopFrame: scene.frame }),
     );
     const p = scheme(false);
     for (const [hex, name] of [
@@ -73,7 +63,7 @@ async function build() {
       [p.down.fill, "fall"],
     ])
       markup = markup.replaceAll(hex, "var(--" + name + ")");
-    return markup.replace("已收盘 K 线与入场参考价", "虚构 K 线与全计划价位");
+    return markup.replace("已收盘 K 线与计划关键价位", "虚构 K 线与全计划价位");
   }
   const charts = scenes
     .map((s) =>
