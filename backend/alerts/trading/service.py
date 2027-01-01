@@ -463,6 +463,7 @@ def capture_sources(db, symbols, *, calendars=("ny17", "utc")):
 
 
 def watch_health(db, acct):
+    from .session_exceptions import market_health
     from .. import notification_transport, runtime_health
 
     worker, delivery = runtime_health.summary(db, ("trading_management", "notification_delivery"))
@@ -480,7 +481,8 @@ def watch_health(db, acct):
     if not reason and delivery.get("state") not in {"idle", "running", "ok"}:
         reason = "delivery_unverified"
     return dict(worker=last if acct.id in mark.get("healthy", []) and worker.get("state") != "stale" else None,
-                notifications=reason or "configured", checked_at=delivery.get("checked_at"))
+                notifications=reason or "configured", checked_at=delivery.get("checked_at"),
+                market=market_health(db, acct, now_ms()))
 
 
 def state(db, acct, query=None, *, workflow_view=False):

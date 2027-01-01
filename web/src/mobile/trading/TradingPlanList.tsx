@@ -1,7 +1,7 @@
 import {api} from "../../api";
 import type {PlanHistory} from "./PlanHistoryPanel";
 import {money, price} from "./format";
-import { WatchCard } from "./WatchCard";
+import { WatchCard, watchCurrent } from "./WatchCard";
 import { useEffect, useState } from "react";
 import { logTradingReadFailure } from "./trading";
 import { StatusMark } from "./PlanStatusHelp";
@@ -46,7 +46,7 @@ export default function TradingPlanList({
   const historyKey=JSON.stringify([historyAccount,rows.filter(r=>r.group==="ended").map(r=>r.plan.id)]);
   const [history,setHistory]=useState<{key:string;items:PlanHistory[]}>();
   useEffect(()=>{
-    if(!historyAccount || stale)return;
+    if(!historyAccount)return;
     const controller=new AbortController();
     const params=new URLSearchParams({account_id:historyAccount,cursor:"0",limit:"100"});
     void api<{items:PlanHistory[]}>("/trading/history/plans?"+params,undefined,controller.signal)
@@ -56,7 +56,7 @@ export default function TradingPlanList({
         if(!controller.signal.aborted)logTradingReadFailure("计划复盘","已结束计划净盈亏待核实");
       });
     return ()=>controller.abort();
-  },[historyAccount,historyKey,stale]);
+  },[historyAccount,historyKey]);
   const invalid = rows.some(
     (row) => row.plan.workflow && !["processing", "watching", "ended"].includes(row.plan.workflow.group),
   );
@@ -84,7 +84,8 @@ export default function TradingPlanList({
       const side = step?.intent.order_type?.split("_")[0];
       const frame = step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe;
       const compact=account?.watch_v1 && ["fixed_stop","managed","pending"].includes(row.key) && group==="watch" && !!p.workflow?.watch_orders?.length &&
-        !p.workflow.position_conflict && p.workflow.watch_reliable && !p.workflow.reconnecting && p.workflow.freshness!=="stale" && !stale;
+        !p.workflow.position_conflict && !p.workflow.reconnecting;
+      const outdated=compact && !watchCurrent(p,stale);
       const closed=account?.watch_v1 && group==="ended" && row.key==="closed";
       const record=closed && history?.key===historyKey ? history.items?.find(item=>item.plan_id===p.id) : undefined;
       const net=record?.net_complete && !record.voided && record.orders?.every(o=>o.account_id===account?.id) ? record.net : null;
@@ -97,9 +98,9 @@ export default function TradingPlanList({
               <strong>{step?.intent.symbol || p.spec.title}</strong>
               {side === "buy" && <b className="trade-gain">↗ 多</b>}
               {side === "sell" && <b className="trade-loss">↘ 空</b>}
-              {frame}
+              {frame&&<span>{frame}</span>}
             </span>
-            <StatusMark code={row.key} />
+            {outdated?<span className="plan-status" data-tone="blocked">快照待核实</span>:<StatusMark code={row.key} />}
           </span>
           {closed&&<span className="plan-line watch-result">
             <time>{row.at?displayTime(row.at,true):"结束时间待核对"}</time>
@@ -109,7 +110,7 @@ export default function TradingPlanList({
             <span>{row.detail}</span>
             {row.at ? <time>{displayTime(row.at, true)}</time> : row.risk && <span>风险上限 ${row.risk}</span>}
           </span>}
-          {account?.watch_v1&&<WatchCard account={account} plan={p} stale={stale}/>}
+          {account?.watch_v1&&<WatchCard account={account} plan={p} stale={stale} compact={compact}/>}
           {p.workflow?.minute_backlog && <span className="plan-supplement">{minuteWarning(p.workflow)}</span>}
           {progress&&!(account?.watch_v1&&group==="ended")&&(!compact||Number(progress.unsent)>0||Number(progress.rejected)>0||Number(progress.unknown)>0||Number(p.workflow?.in_flight_lots)>0)&&<span className="plan-supplement">{p.workflow?.reconnecting||p.workflow?.freshness==="stale"?"上次核实 · ":""}已成 {price(progress.filled)} 手 · 已挂 {price(progress.pending)} 手 · 未派发 {price(progress.unsent)} 手</span>}
           {revision && <span>{revision}</span>}

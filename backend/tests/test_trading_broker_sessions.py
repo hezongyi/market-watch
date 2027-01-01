@@ -164,3 +164,32 @@ def test_provider_failure_retains_windows(database, monkeypatch):
             and value["windows"] == [prior]
             and value["retry_at"] == at + holidays.DAY
         )
+
+
+def test_watch_market_health_honors_only_confirmed_windows(database):
+    from alerts.storage import Preference
+
+    at = ms("2027-01-01T02:00")
+    acct = SimpleNamespace(identity=DEMO, snapshot={})
+    with database.begin() as db:
+        db.add(Preference(key=holidays.KEY, value=dict(
+            error=429, windows=[["EURUSD", at, at + 60000]], retry_at=at + holidays.DAY
+        )))
+        db.flush()
+        info = holidays.market_health(db, acct, at)
+        assert info["calendar"] == "limited"
+        assert info["states"]["EURUSD"] == {"phase": "closed", "until": at + 60000}
+        assert info["states"]["USDCAD"]["phase"] == "waiting"
+        assert holidays.market_health(db, acct, at + 60000)["states"]["EURUSD"]["phase"] == "waiting"
+
+
+def test_calendar_retry_after_and_backoff():
+    import httpx
+
+    at = ms("2027-01-01T00:00")
+    for header in ("172800", "Sun, 03 Jan 2027 00:00:00 GMT"):
+        response = httpx.Response(429, headers={"Retry-After": header}, request=httpx.Request("GET", holidays.URL))
+        with pytest.raises(httpx.HTTPStatusError) as err:
+            response.raise_for_status()
+        assert holidays.retry_time(at, err.value, 429, 0) == at + 2 * holidays.DAY
+    assert holidays.retry_time(at, ValueError(), 500, 1) == at + holidays.DAY // 2

@@ -238,6 +238,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
     if (!online || chartVisible || directAccountId) { setPulling(false); return; }
     let stopped = false, timer: ReturnType<typeof setTimeout>, activeController: AbortController | undefined;
     const pollInterval = 12_000;
+    let nextDelay = pollInterval;
+    let failures = 0;
     let statusTimer: ReturnType<typeof setTimeout>, statusController: AbortController | undefined;
     function stopStatus() {
       clearTimeout(statusTimer);
@@ -276,11 +278,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
     }
     function schedule() {
       clearTimeout(timer);
-      if (!stopped && !document.hidden) timer = setTimeout(() => void load(), pollInterval);
+      if (!stopped && !document.hidden) timer = setTimeout(() => void load(), nextDelay);
     }
     async function load() {
       if (stopped || document.hidden || activeController) return;
       const controller = new AbortController();
+      const started = Date.now();
       activeController = controller;
       stopStatus();
       try {
@@ -307,7 +310,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           const fallback = result.items.find(a => a.identity.environment === "demo") ?? result.items[0];
           selectAccount(fallback?.id ?? "", true);
         }
-        if (!legacy) setAccounts(current => result.items.map(summary => {
+        if (!legacy && tab !== "plans") setAccounts(current => result.items.map(summary => {
           const prior = current.find(a => a.id === summary.id);
           return prior ? { ...prior, ...summary, plans: prior.plans,
             snapshot: { ...prior.snapshot, ...summary.snapshot, orders: prior.snapshot.orders } } : summary;
@@ -379,6 +382,16 @@ export default function TradingPage({ online, target, session, openChart }: { on
         result.items.forEach(a => session.rememberEquity(a));
         session.rememberAccounts(result.items); session.readAt = Date.now();
         setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true);
+        // Leave time for the next state read before the 15s verification deadline.
+        // Cap at eight plan reads/minute even when the broker snapshot is old.
+        failures = 0;
+        nextDelay = pollInterval;
+        if (tab === "plans" && detail?.watch_v1 && !routeAccount && !sheetOpen) {
+          const now = Date.now();
+          const age = now - (detail.snapshot.captured_at ?? 0);
+          if (age >= 0 && age < 15_000)
+            nextDelay = Math.max(7500 - (now - started), 4000, 10_000 - age);
+        }
         clearTradingReadFailure("account snapshot");
       } catch (e) {
         if (stopped || controller.signal.aborted) return;
@@ -389,6 +402,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           setAccounts([]); setVerifiedOrderAccount(undefined); setVerifiedRead(false); setSheetOpen(false);
         }
         if(pendingIntent.current){pendingIntent.current=undefined;rejectIntent("账户读取失败，请返回图表重新选择")}
+        if (tab === "plans") nextDelay = Math.min(60_000, pollInterval * 2 ** Math.min(failures++, 3));
         logTradingReadFailure("account snapshot", e);
       }
       finally {

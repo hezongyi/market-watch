@@ -25,26 +25,59 @@ export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
   const plans=account.plans.filter(p=>p.workflow?.running||p.workflow?.position_conflict||p.workflow?.watch_orders?.length);
   const bridge=!stale&&recent(s.captured_at)&&s.ea_online&&s.broker_online;
   const symbols=new Set(plans.flatMap(p=>p.approved_spec?.steps.map(v=>v.intent.symbol)??[]));
-  const missing=[...symbols].filter(v=>!fresh(s.quotes?.[v],Date.now()));
+  const now=Date.now();
+  const calendar=h?.market;
+  const quotes=[...symbols].map(symbol=>{
+    const session=calendar?.states[symbol];
+    const phase=session?.until && session.until<=now?"waiting":session?.phase;
+    const quote=s.quotes?.[symbol];
+    const label=!bridge?"报价待核实":phase==="closed"?"市场休市":fresh(quote,now)?"更新正常":
+      (phase==="open"||phase==="expected")?"行情异常":"等待报价";
+    return {symbol,label,at:quote?.observed_at};
+  });
   const worker=recent(h?.worker);
-  const market=!!symbols.size&&!missing.length&&plans.every(p=>!p.workflow?.interruption&&!p.workflow?.minute_backlog);
+  const interrupted=plans.some(p=>p.workflow?.interruption||p.workflow?.minute_backlog);
+  const offline=!s.ea_online||!s.broker_online;
+  const waiting=quotes.filter(q=>q.label!=="更新正常");
+  const market=!!quotes.length&&!waiting.length&&!interrupted;
+  const label=offline?"桥接离线":!bridge?"快照待核实":interrupted?"值守受阻":
+    !quotes.length?"暂无值守品种":waiting.length===0?"更新正常":
+    waiting.length===quotes.length&&waiting.every(q=>q.label==="市场休市")?"市场休市":
+    waiting.some(q=>q.label==="行情异常")?"行情异常":
+    waiting.every(q=>q.label==="等待报价")?"等待报价":"部分品种休市";
+  const closed=label==="市场休市";
   const verified=bridge&&s.complete&&!account.unknown_commands?.length&&plans.every(p=>!p.workflow?.position_conflict&&p.workflow?.watch_reliable&&recent(p.workflow.watch_verified_at)&&!Number(p.workflow.in_flight_lots));
-  const ready=bridge&&worker&&market&&verified&&!account.page?.group_cursors?.watching;
+  const confirmed=bridge&&worker&&verified&&!account.page?.group_cursors?.watching;
+  const ready=confirmed&&(market||closed);
+  const headline=offline?"桥接离线":interrupted?"值守受阻":label==="行情异常"?"行情异常":
+    !confirmed?"部分待核实":ready?(closed?"休市值守":"值守正常"):label;
   return <details className="watch-health">
-    <summary className={ready?"trade-gain":""}><Radio size={17}/><b>OMS {ready?"值守正常":"部分待核实"}</b><span>{s.captured_at?elapsed(s.captured_at)+"快照":"暂无快照"}</span><ChevronDown size={15}/></summary>
-    <div>账户桥接<span>{bridge?"在线":"待核实"}</span></div>
+    <summary className={ready?"trade-gain":""}><Radio size={17}/><b>OMS {headline}</b><span>{s.captured_at?elapsed(s.captured_at)+"快照":"暂无快照"}</span><ChevronDown size={15}/></summary>
+    <div>账户桥接<span>{offline?"离线":bridge?"在线":"待核实"}</span></div>
     <div>执行进程<span>{worker?"巡检完成 · "+elapsed(h!.worker!):"尚未核实"}</span></div>
-    <div>行情<span>{market?"更新正常":missing.join(" ")+" 待核实"}</span></div>
+    <div>行情<span>{label}</span></div>
     <div>订单核对<span>{verified?"已加载计划已核对":"待核对"}</span></div>
+    {!!waiting.length&&<section className="watch-quotes">
+      {waiting.map(q=><small key={q.symbol}>{q.symbol} · {q.label} · {q.at?"最后报价 "+displayTime(q.at,true):"暂无报价"}</small>)}
+      {waiting.some(q=>q.label==="等待报价")&&<small>
+        {calendar?.calendar==="limited"?"节假日日历限流":calendar?.calendar==="current"?"未确认休市":"节假日日历不可用"}
+        {calendar?.retry_at && calendar.retry_at>now?" · "+displayTime(calendar.retry_at,true)+" 后重试":""}
+      </small>}
+    </section>}
     <footer><Bell size={15}/>执行通知 · {notificationStatus(account)}</footer>
     <small>{displayOffset()} · 通道配置仅表示已设置，不能证明手机已收到通知。</small>
   </details>;
 }
 
-export function WatchCard({account,plan,stale,detail=false,hero=false}:{account:Account;plan:Plan;stale:boolean;detail?:boolean;hero?:boolean}) {
+export function watchCurrent(plan:Plan,stale:boolean) {
+  const w=plan.workflow;
+  return !stale && !!w?.watch_reliable && !w.position_conflict && recent(w.watch_verified_at) && !w.reconnecting && w.freshness!=="stale";
+}
+
+export function WatchCard({account,plan,stale,detail=false,hero=false,compact=false}:{compact?:boolean;account:Account;plan:Plan;stale:boolean;detail?:boolean;hero?:boolean}) {
   const w=plan.workflow;
   if(!w?.watch_orders?.length||w.group==="ended")return null;
-  const live=!stale&&!w.position_conflict&&w.watch_reliable&&recent(w.watch_verified_at)&&!w.reconnecting&&w.freshness!=="stale";
+  const live=watchCurrent(plan,stale);
   return <span className="oms-ticket-card" data-hero={hero}>
     {["position","pending"].map(status=>{
       const rows=w.watch_orders!.filter(o=>o.status===status);
@@ -81,6 +114,6 @@ export function WatchCard({account,plan,stale,detail=false,hero=false}:{account:
         })}
       </span>;
     })}
-    {(detail||!live||!w.watch_orders.some(o=>o.status==="position"))&&<span className="watch-time">{live?"核实":"上次快照 · 当前待核实"} {w.watch_verified_at?elapsed(w.watch_verified_at):"—"}</span>}
+    {(detail||(!compact&&!live)||!w.watch_orders.some(o=>o.status==="position"))&&<span className="watch-time">{live?"核实":"上次快照 · 当前待核实"} {w.watch_verified_at?elapsed(w.watch_verified_at):"—"}</span>}
   </span>;
 }

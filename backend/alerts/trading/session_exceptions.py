@@ -1,6 +1,7 @@
 """Public holiday closures are a veto only. Never infer open from a missing event."""
 
 import logging
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -34,6 +35,54 @@ def parse(rows, at):
     if not windows:
         raise ValueError("no exact contracts")
     return sorted(windows)
+
+
+def retry_time(at, error, code, failures):
+    # Keep the provider cooldown even across restarts. Never shorten Retry-After.
+    delay = DAY if code in (403, 429) else min(DAY, (DAY // 4) * 2 ** min(2, failures))
+    until = at + delay
+    if isinstance(error, httpx.HTTPStatusError):
+        raw = error.response.headers.get("Retry-After", "").strip()
+        if raw:
+            try:
+                target = at + int(raw) * 1000 if raw.isdecimal() else int(
+                    parsedate_to_datetime(raw).timestamp() * 1000
+                )
+                if target <= 253402300799999:
+                    return max(until, target)
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass
+    return until
+
+
+def market_health(db, acct, at):
+    """Display only. A weekly session or missing holiday data cannot confirm open."""
+    from .broker_sessions import status
+
+    supported = dukascopy(acct.identity)
+    row = db.get(Preference, KEY) if supported else None
+    data = row.value if row else {}
+    calendar = "unavailable"
+    if data.get("error") == 429:
+        calendar = "limited"
+    elif not data.get("error") and 0 <= at - data.get("checked_at", 0) <= DAY + 3600000:
+        calendar = "current"
+    states = {}
+    for symbol in SYMBOLS:
+        state = status(acct, symbol, at) or {}
+        end = max((b for s, a, b in data.get("windows", []) if s == symbol and a <= at < b), default=None)
+        halted = symbol in acct.snapshot.get("broker_halts", {})
+        phase = "closed" if end or halted else state.get("phase", "waiting")
+        # An expected quote stream is a diagnostic only, never permission to trade.
+        if (phase == "waiting" and calendar == "current" and state.get("trade")
+                and state.get("quote") and 0 <= at - state["observed_at"] <= 7200000
+                and (not state.get("next_boundary") or at < state["next_boundary"])):
+            phase = "expected"
+        boundary = end or state.get("next_boundary")
+        if not end and state:
+            boundary = min(boundary or at + DAY, state["observed_at"] + 7200000)
+        states[symbol] = dict(phase=phase, until=boundary)
+    return dict(calendar=calendar if supported else "unsupported", retry_at=data.get("retry_at") if data.get("error") else None, states=states)
 
 
 def refresh():
@@ -77,7 +126,8 @@ def refresh():
             **old,
             "error": code,
             "attempt_at": at,
-            "retry_at": at + (DAY if code in (403, 429) else DAY // 4),
+            "failures": old.get("failures", 0) + 1,
+            "retry_at": retry_time(at, error, code, old.get("failures", 0)),
         }
         logging.getLogger(__name__).warning("broker_calendar_unavailable type=%s", code)
     with transaction() as db:

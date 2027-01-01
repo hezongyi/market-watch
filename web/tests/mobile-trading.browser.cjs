@@ -864,7 +864,8 @@ const server = http.createServer(async (req, res) => {
    account.snapshot.instruments[0].trade_allowed=true;
    account.trend_pending={current:true,format:13,gtc:{admitted:true,required:12,missing:[]},symbols:{EURUSD:{gtc:{can_submit:true,rolling:true,kinds:['buy_stop','sell_stop']}}}};
    account.exit_sources={EURUSD:{composite_id:'test',revision_id:'R',mapping_id:'M',calendar:'ny17'}};
-   account.watch_health={worker:at,notifications:'phone_topic_missing'};
+   account.watch_health={worker:at,notifications:'phone_topic_missing',
+     market:{calendar:'limited',states:{EURUSD:{phase:'closed',until:at+60000}}}};
    for(const symbol of ['AUDUSD','NZDUSD','GBPUSD']){
      account.snapshot.instruments.push({...account.snapshot.instruments[0],symbol});
      if(symbol!=='NZDUSD')account.exit_sources[symbol]={...account.exit_sources.EURUSD,revision_id:symbol};
@@ -892,6 +893,9 @@ const server = http.createServer(async (req, res) => {
    const summary=trade.locator(".watch-health summary");
    await summary.click();
    await expect(trade.locator(".watch-health > div")).toHaveCount(4);
+   await expect(trade.locator(".watch-quotes")).toContainText("EURUSD · 市场休市");
+   await expect(trade.locator(".watch-health summary b")).toHaveCSS("font-weight","560");
+   await expect(trade.locator(".watch-health > div span").first()).toHaveCSS("font-weight","560");
    await expect(trade.locator(".watch-health footer")).toBeVisible();
    await summary.click();
    await expect(trade.locator(".watch-health footer")).toBeHidden();
