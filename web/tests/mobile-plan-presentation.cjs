@@ -145,6 +145,7 @@ assert.match(managedSummary({...close,close_remaining:false,fraction:"1/3"}),/�
 assert.match(managedSummary({...guard,condition:{managed_exit:{protection:{mode:"distance",start:"immediate",distance:"0.002"}}}}),/跟踪价差 0.002/);
 assert.match(managedSummary({...close,condition:{managed_exit:{candle:{timeframe:"D1"},boundary:{basis:"trend",confirmation:"close",direction:"above"}}}}),/D1 趋势线 向上 收盘确认 · 平余仓/);
 assert.match(api.versionNote({...active,version:2,spec:{...spec,entry_deadline:1},workflow:ongoing}),/草稿已过期.*仍在管理/);
+assert.match(api.versionNote({...active,version:2,spec:{...spec,schema_version:2,entry_deadline:1,expires_at:null,management_end:"until_flat"},workflow:ongoing}),/待批准.*仍在管理/);
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"manual"}),"已撤单 · 主动撤单");
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"deadline",voided:true}),"已撤单 · 到期撤单 · 已作废");
 console.log("Market recovery, scoped scale controls, mixed receipts, exit summaries and withdrawal reasons passed.");

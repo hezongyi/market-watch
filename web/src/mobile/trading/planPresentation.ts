@@ -130,7 +130,9 @@ export function isUnboundManagement(p: Plan) {
 
 export function draftDeadline(p: Plan) {
   if (isUnboundManagement(p)) return Infinity;
-  return (isUnapprovedDraft(p) ? (p.spec.entry_deadline ?? p.spec.expires_at) : p.spec.expires_at) ?? Infinity;
+  const managing = !!p.approved_version && p.spec.schema_version === 2 &&
+    (!!p.workflow?.positions || p.broker_review?.orders.some(o => o.status === "position"));
+  return (!managing ? (p.spec.entry_deadline ?? p.spec.expires_at) : p.spec.expires_at) ?? Infinity;
 }
 
 type Next = Workflow["next"][number];
