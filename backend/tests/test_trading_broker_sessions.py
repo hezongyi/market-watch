@@ -198,7 +198,7 @@ def test_watch_halt_survives_quotes_until_broker_recovery(database):
     at = ms("2027-01-01T02:00")
     acct = SimpleNamespace(identity=DEMO, snapshot={
         "captured_at": at,
-        "broker_halts": {"EURUSD": {"at": at - 10000}},
+        "broker_halts": {"EURUSD": {"at": at - 10000}, "GBPUSD": {"at": at - 10000}},
         "quotes": {"EURUSD": {"observed_at": at}},
         "broker_sessions": {"observed_at": at, "states": {
             "EURUSD": {"phase": "open", "next_boundary": at + 3600000},
@@ -206,5 +206,6 @@ def test_watch_halt_survives_quotes_until_broker_recovery(database):
     })
     with database.begin() as db:
         assert holidays.market_health(db, acct, at)["states"]["EURUSD"] == {"phase": "halted", "until": None}
+        assert holidays.market_health(db, acct, at)["states"]["GBPUSD"]["phase"] == "halted"
         acct.snapshot.pop("broker_halts")
         assert holidays.market_health(db, acct, at)["states"]["EURUSD"]["phase"] == "open"

@@ -68,7 +68,7 @@ def market_health(db, acct, at):
     elif not data.get("error") and 0 <= at - data.get("checked_at", 0) <= DAY + 3600000:
         calendar = "current"
     states = {}
-    for symbol in SYMBOLS:
+    for symbol in sorted(set(SYMBOLS) | set(acct.snapshot.get("broker_halts", {}))):
         state = status(acct, symbol, at) or {}
         end = max((b for s, a, b in data.get("windows", []) if s == symbol and a <= at < b), default=None)
         halted = symbol in acct.snapshot.get("broker_halts", {})
