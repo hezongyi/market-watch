@@ -151,7 +151,7 @@ def advance(runtime, page):
             protections, waiting = rules(runtime)
             if trigger == first:
                 trigger = None
-            elif terms(before) != terms(after):
+            if terms(before) != terms(after):
                 later, uncertain = transition(bar, after, protections)
                 if trigger is not None or later is not None or uncertain:
                     return stop(t, "开盘复核改变挂单或保护，分钟内触发顺序无法判断")
