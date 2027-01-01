@@ -369,6 +369,16 @@ def test_snapshot_refresh_requires_same_management_and_ticket_state():
                 spec={"steps": [{"intent": {"symbol": "USDCAD"}}]},
             )
         )
+        db.add(m.Plan(id="old", account_id=acct.id, state="direct", version=1, approved_version=1))
+        db.add(
+            m.Revision(
+                account_id=acct.id,
+                plan_id="old",
+                version=1,
+                digest="direct",
+                spec={"steps": [{"intent": {"symbol": "BTCUSD"}}]},
+            )
+        )
         acct.snapshot["instruments"] = [
             dict(symbol=k, margin_per_lot="5") for k in ("BTCUSD", "EURUSD", "USDCAD")
         ]

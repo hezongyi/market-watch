@@ -44,7 +44,11 @@ def validation_guard(db, acct):
     # Margin is quote-derived for some instruments. Keep its exact value
     # for every open ticket and approved entry that can affect this account.
     symbols = {o["symbol"] for o in snap.get("orders", [])}
-    symbols.update(row[-1] for row in revisions)
+    symbols.update(
+        row[-1]
+        for row in revisions
+        if row[3] in {"active", "approved", "paused_entries", "expiring", "expired"}
+    )
     instruments = [
         {k: v for k, v in item.items() if k != "margin_per_lot" or item.get("symbol") in symbols}
         for item in snap.get("instruments", [])
