@@ -1,6 +1,6 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
-import { api } from "../../api";
 import MobileSheet from "../MobileSheet";
 import { Button } from "../components/ui/button";
 import { displayLocalTime } from "../displayTime";
@@ -83,6 +83,7 @@ export function ChartHelp() {
 // Resolve capabilities only while the full entry chart is open. The source
 // revision for actual bars continues to come from the parent plan.
 export function useChartFrames(id: string | undefined, original: string) {
+  const { api } = useTradingEnvironment();
   const [frames, set] = useState<string[]>();
   const [attempt, retry] = useState(0);
   useEffect(() => {

@@ -4,7 +4,7 @@
   z-index: 65;
   width: 100%;
   max-width: none;
-  height: 100dvh;
+  height: var(--oms-viewport, 100dvh);
   max-height: none;
   padding-top: env(safe-area-inset-top);
   border: 0;

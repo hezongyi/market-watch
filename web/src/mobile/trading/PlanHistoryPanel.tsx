@@ -1,9 +1,10 @@
+import { useTradingEnvironment } from "./environment";
 import {historyLabel} from "./planStatus";
 import {useEffect, useRef, useState} from "react";
 import type { ReplayPosition } from "./PlanReplay";
 import { ChevronRight, Layers, LoaderCircle } from "lucide-react";
 import {Button} from "../components/ui/button";
-import {api, errorMessage} from "../../api";
+import {errorMessage} from "../../api";
 import {brokerDay, money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
 
@@ -24,6 +25,7 @@ function dateLabel(value?:string|null) {
 }
 
 export default function PlanHistoryPanel({surface,account,filters,active,online,refresh,openPlan}:{surface:React.RefObject<HTMLDivElement|null>;account:Account;filters:HistoryFilters;active:boolean;online:boolean;refresh:number;openPlan(id:string, record?:PlanHistory):void}) {
+  const { api } = useTradingEnvironment();
   const [result,setResult]=useState<Result>();
   const [loading,setLoading]=useState(false),[error,setError]=useState("");
   const [cursor,setCursor]=useState(0),[retry,setRetry]=useState(0);

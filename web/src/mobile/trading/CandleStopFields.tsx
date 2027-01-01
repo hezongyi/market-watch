@@ -1,6 +1,7 @@
+import { useTradingEnvironment } from "./environment";
 import AtrFields from "./AtrFields";
 import { useEffect, useState } from "react";
-import { api, errorMessage } from "../../api";
+import { errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
 import { Field, FieldLabel } from "../components/ui/field";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
@@ -53,6 +54,7 @@ export function useStopPrice(
   sizing?: object,
   rolling?:object, fixed_sl?:string,
 ) {
+  const { api } = useTradingEnvironment();
   const key =
     (initial_stop_v1 || (rolling && sizing && fixed_sl && Number(fixed_sl)>0)) &&
     symbol &&

@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { existingGuard, watchAdjustment } from "./watchAdjustment";
 import { RuleChoice } from "./RuleChoice";
 import { stopSummary } from "./StopFields";
@@ -15,7 +16,7 @@ import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { displayTime } from "../displayTime";
-import { trading, type AmendmentReview, type PendingAmendment, type Plan, type Recipe, type Spec, type Step } from "./trading";
+import { type AmendmentReview, type PendingAmendment, type Plan, type Recipe, type Spec, type Step } from "./trading";
 import { price } from "./format";
 
 type Props = {
@@ -86,6 +87,7 @@ const messages: Record<string, string> = {
 };
 
 export default function PlanAdjustment({ continuousAvailable, focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+  const { trading, now: businessNow } = useTradingEnvironment();
   const renewal = plan.state==="expired" && plan.workflow?.phase==="renewal";
   const pending = plan.approved_version !== plan.version && (!plan.workflow || !!plan.workflow.candidate_version);
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
@@ -159,12 +161,12 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
   const holding = plan.broker_review?.orders.find(o => o.status === "position");
   const invalid = [guard,exit,duration,target].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
     (exit && (!/^\d+$/.test(share) || Number(share) < 1 || Number(share) > 100)) ||
-    (!untilFlat && !hours && (renewal || (baseSpec.expires_at??Infinity) <= Date.now())) || Number(duration) > 8760;
+    (!untilFlat && !hours && (renewal || (baseSpec.expires_at??Infinity) <= businessNow())) || Number(duration) > 8760;
   const hasChanges = watch ? guard || target : untilFlat || guard || exit || hours || extra.length;
   function candidate(): Spec {
     if(watch)return watchAdjustment(plan,guard,target);
     const term = untilFlat ? {management_end:"until_flat" as const, expires_at:null}
-      : hours ? {management_end:"fixed" as const, expires_at:Date.now()+Math.round(Number(hours)*3600000)} : {};
+      : hours ? {management_end:"fixed" as const, expires_at:businessNow()+Math.round(Number(hours)*3600000)} : {};
     if (renewal && (Object.keys(baseSpec.positions??{}).length || Object.keys(baseSpec.external??{}).length)) {
       const positions:Record<string,string>={};
       for(const alias of [...Object.keys(baseSpec.positions??{}),...Object.keys(baseSpec.external??{})]){

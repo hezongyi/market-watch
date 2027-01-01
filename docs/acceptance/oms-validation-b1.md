@@ -15,3 +15,11 @@
 ## 前端核查
 
 离线预览提交 811b4bbf，按 web/tests/oms-preview/README.md 构建。开发模拟及历史复盘分别进入，使用固定样例，无真实写入。TradingPage 的账户和计划读取、TradingSession 与本地快照需按环境隔离。trading.ts、TradingPlanList、CompletedPlan、PlanHistoryPanel、LinkedOrderSheet、OrderChart、TrendLineEditor 等直接请求需改由会话注入。planBars 的 Date.now、定时拉取和翻页上界需使用虚拟游标。页面连接状态的现实计时须与业务时间分开。已验证 CandleSurface 合成供数，正式画线、指标与跨周期验收仍待完成。
+
+## B2 交互测试
+
+开发实例专用环境变量 `ALERTS_OMS_DEVELOPMENT_SIMULATION=true`，默认关闭。登录后从「更多 → 闭市模拟」或 `/m/simulation` 新建空白账户、做多或做空草稿。进入详情审阅后点「模拟启动」，展开模拟控制，选择目标票，两次下一柱，再依次推进入场、保本、止盈。关闭开关可退出试用，回退旧镜像保留 bk71 表，不降级删除证据。
+
+- 共用源为 TradingPage，组件树通过 TradingEnvironment 获取交易客户端、报价和时间。虚拟入口有独立路由基址，交易会话无正式账户缓存。CI 执行 web/tests/oms-environment.cjs。正式 R6 浏览器回归和金额格式测试在本机 Docker 通过。
+- 390 像素浏览器在内部网络使用独立 SQLite API 和合成登录，未连接 mw-dev。多空均完成 2 次换柱、三票成交、分票保本、全部止盈。第一次做多暴露结束详情未接历史，补上后做空计划显示余仓 0、余单 0、已实现 17.40 USD。样例批准使用虚拟时间，期间仅请求 session 和 simulations。截图保存在本地 artifacts/v215/out，未用作开发实例验收凭证。
+- test_simulation_sessions.py 在同一会话跨进程恢复，每一动作复查原幂等键，检查真实业务表为空，结束后清空检查点。与隔离测试及原交易 MCP 测试合跑 29 项通过。仅凭这些测试尚不能判定所有 D 项通过。

@@ -89,7 +89,7 @@
 .plan-sheet .plan-actions .mobile-inline-error { margin: 0; }
 .mobile-content.trading-page {
   width: 100%; max-width: 600px; margin: 0 auto;
-  height: calc(100dvh - var(--mobile-nav-height, 64px) - env(safe-area-inset-top));
+  height: calc(var(--oms-viewport, 100dvh) - var(--mobile-nav-height, 64px) - env(safe-area-inset-top));
   padding: 0 16px; gap: 0;
 }
 .trading-page > .trading-list-surface > [data-slot="tabs"] { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; gap: 0; }
@@ -206,7 +206,7 @@
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100dvh;
+  height: var(--oms-viewport, 100dvh);
   display: flex;
   flex-direction: column;
   padding-top: env(safe-area-inset-top);
@@ -774,8 +774,8 @@
 .trading-detail-actions.mobile-sheet-actions button:last-child { background:color-mix(in srgb,var(--down) 9%,var(--surface)); color:var(--down); }
 .position-origin>button[data-variant] { background:transparent; }
 .mobile-controls .exit-line-picker.mobile-control-drawer[data-full-height] {
-  height: 100dvh;
-  max-height: 100dvh;
+  height: var(--oms-viewport, 100dvh);
+  max-height: var(--oms-viewport, 100dvh);
   border: 0;
   border-radius: 0;
   padding-top: env(safe-area-inset-top);
@@ -1068,7 +1068,7 @@
   background:var(--surface);
 }
 .exit-line-picker .anchor-session .plan-candle-chart {
-  height:clamp(148px,calc(100dvh - 484px),460px);
+  height:clamp(148px,calc(var(--oms-viewport, 100dvh) - 484px),460px);
   max-height:49%;
 }
 .exit-line-picker .exit-line-controls {

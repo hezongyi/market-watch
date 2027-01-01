@@ -1,7 +1,8 @@
+import {useTradingEnvironment} from "./environment";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CaptureSource } from "./trading";
 import type { PlanBar } from "./PlanCandleChart";
-import { readBars, useEntryBars } from "./planBars";
+import { useEntryBars } from "./planBars";
 import { refreshEntryWindow, validBars } from "./chartData";
 
 type WindowData = { frame: string; rows: PlanBar[]; verified?: PlanBar[] };
@@ -13,6 +14,7 @@ export function useTrendBars(
   snapshot: PlanBar[] | undefined,
   enabled: boolean,
 ) {
+  const {readBars}=useTradingEnvironment();
   const { bars, empty, failed, retry } = useEntryBars(source, frame, first, enabled);
   // Show the prior chart during a frame switch, but never operate on its rows.
   const [data, setData] = useState<WindowData | undefined>(() =>

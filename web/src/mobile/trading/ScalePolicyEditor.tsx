@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import {OrderParts} from "./OrderParts";
 import AtrFields from "./AtrFields";
 import {CandleStopFields,defaultStop} from "./CandleStopFields";
@@ -5,7 +6,6 @@ import { RuleChoice } from "./RuleChoice";
 import "./scale-risk.css";
 import { ScaleBasis, scaleUnit, type ScaleTarget } from "./scaleDisplay";
 import { useState, useEffect } from "react";
-import { api } from "../../api";
 import { Input } from "../components/ui/input";
 import { Button } from "../components/ui/button";
 import MobileSelect from "../MobileSelect";
@@ -252,6 +252,7 @@ export default function ScalePolicyEditor({
   limits?: Limits;
   disabled: boolean;
 }) {
+  const { api, now: businessNow } = useTradingEnvironment();
   const p = v.policy!;
   const touch=!!limits?.touch;
   const [parts,setParts]=useState(String(p.parts??3));
@@ -329,7 +330,7 @@ export default function ScalePolicyEditor({
         add_deadline: p.daily
           ? (v.until ??
             (Number(v.deadline) > 0
-              ? Date.now() + Number(v.deadline) * 3600000
+              ? businessNow() + Number(v.deadline) * 3600000
               : undefined))
           : undefined,
         step: scaleStep("ref", order, v, limits),
@@ -764,6 +765,7 @@ export function ScaleReview({
   step: Step;
   ticket?: string;
 }) {
+  const { api } = useTradingEnvironment();
   const [result, setResult] = useState<{
     key: string;
     data?: Result;

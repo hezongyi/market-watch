@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import {PlanDiagnostics} from "./WatchCard";
 import {PlanHelpButton} from "./PlanStatusHelp";
 import {verifyChartIntent,type ChartPreset} from "./chartDraft";
@@ -39,7 +40,7 @@ import "./order-detail.css";
 import TradingPlanSheet from "./TradingPlanSheet";
 import PlanFullPage from "./PlanFullPage";
 import { planCacheKey, planPath, readPlanRoute, usePlanRead, type PlanPage } from "./planRoute";
-import { ARCHIVE_ALL_ID, accountPreference, accountMode, actions, clearTradingReadFailure, logTradingReadFailure, plansForTicket, trading, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
+import { ARCHIVE_ALL_ID, accountPreference, accountMode, actions, clearTradingReadFailure, logTradingReadFailure, plansForTicket, type Account, type Intent, type Order, type Plan, type TradingSession } from "./trading";
 import { orderHeading, TradingOrderFacts, TradingOrderList } from "./TradingOrderList";
 import { planPresentation } from "./planPresentation";
 import { advanceConnectionSample, displayConnection, useConnectionClock, type ConnectionSample } from "./accountConnection";
@@ -51,7 +52,7 @@ const planPageTitles: Partial<Record<PlanPage, string>> = {
   join: "加入持仓", transfer: "转交管理", manage: "计划管理", release: "解除托管",
 };
 
-async function loadPlanPages(account: Account, signal: AbortSignal): Promise<Account> {
+async function loadPlanPages(trading: typeof import("./trading").trading,account: Account, signal: AbortSignal): Promise<Account> {
   if (!account.page) return account;
   const plans = new Map(account.plans.filter(plan => plan.state !== "archived").map(plan => [plan.id, plan]));
   let nextOffset = account.page.next_plan_offset;
@@ -72,6 +73,7 @@ function mergePlanPages(current: Account, cachedPlans: Plan[]): Account {
 }
 
 export default function TradingPage({ online, target, session, openChart }: { online: boolean; target: URLSearchParams; session: TradingSession; openChart(t:ArchivedTrade):void }) {
+  const { trading, now: businessNow, virtual, revision, readBars } = useTradingEnvironment();
   const navigate = useNavigate();
   const [linked,setLinked]=useState<LinkedOrder>();
   const [loadedPool,setLoadedPool]=useState(false);
@@ -97,7 +99,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [pulling, setPulling] = useState(false);
   const [verifiedRead, setVerifiedRead] = useState(false);
   const [connectionSamples, setConnectionSamples] = useState<Record<string, ConnectionSample>>({});
-  const connectionClock = useConnectionClock(connectionSamples, online);
+  const realClock = useConnectionClock(connectionSamples, online && !virtual);
+  const connectionClock = virtual ? businessNow() : realClock;
   const [accounts, setAccounts] = useState<Account[]>(session.accounts), [accountId, setAccountId] = useState(intent?.accountId??session.selected);
   const preferredAccount = useRef(intent?.accountId || session.preferred || session.selected);
   const [monthlySelection, setMonthlySelection] = useState<MonthlySelection>();
@@ -106,7 +109,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [archivePnlOpen, setArchivePnlOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false), [filterOpening, setFilterOpening] = useState(0);
   const [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
-  const [tab, setTab] = useState(target.get("tab")==="events"?"events":"overview");
+  const [tab, setTab] = useState(target.get("tab")==="events"?"events":target.get("tab")==="plans"?"plans":"overview");
   const [createMenu, setCreateMenu] = useState(false);
   const pendingCreate = useRef<"new" | "holding" | "template" | undefined>(undefined);
   const [planEditor, setPlanEditor] = useState<{ accountId: string; templateStart: boolean; preset?:ChartPreset; draft?: Plan }>();
@@ -247,7 +250,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       statusController = undefined;
     }
     function sampleStatus(items: Account[]) {
-      const sampledAt = Date.now();
+      const sampledAt = businessNow();
       setConnectionSamples(previous => Object.fromEntries(items
         .filter(item => item.identity.environment !== "archived")
         .map(item => [item.id, advanceConnectionSample(previous[item.id], item.snapshot, sampledAt, item.observed_at)])));
@@ -283,7 +286,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     async function load() {
       if (stopped || document.hidden || activeController) return;
       const controller = new AbortController();
-      const started = Date.now();
+      const started = businessNow();
       activeController = controller;
       stopStatus();
       try {
@@ -345,7 +348,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           if (cached?.accountId === id && cached.refresh === refresh) {
             detail = mergePlanPages(detail, cached.plans);
           } else {
-            detail = await loadPlanPages(detail, controller.signal);
+            detail = await loadPlanPages(trading,detail, controller.signal);
             if (detail.page?.next_plan_offset == null) {
               planPagesCache.current = { accountId: id, refresh, plans: detail.plans };
             }
@@ -369,7 +372,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         if(draft && !routeAccount){
           try{
             if(!detail || detail.id!==draft.accountId)throw Error("所选账户已不可用");
-            const preset=await verifyChartIntent(detail,draft,controller.signal);
+            const preset=await verifyChartIntent(detail,draft,controller.signal,readBars);
             if(stopped||controller.signal.aborted||activeAccount.current!==detail.id)return;
             pendingIntent.current=undefined;
             setPlanEditor({accountId:detail.id,templateStart:false,preset});
@@ -380,14 +383,14 @@ export default function TradingPage({ online, target, session, openChart }: { on
           }
         }
         result.items.forEach(a => session.rememberEquity(a));
-        session.rememberAccounts(result.items); session.readAt = Date.now();
+        session.rememberAccounts(result.items); session.readAt = businessNow();
         setAccounts(result.items); setReadAt(session.readAt); setVerifiedRead(true);
         // Leave time for the next state read before the 15s verification deadline.
         // Cap at eight plan reads/minute even when the broker snapshot is old.
         failures = 0;
         nextDelay = pollInterval;
         if (tab === "plans" && detail?.watch_v1 && !routeAccount && !sheetOpen) {
-          const now = Date.now();
+          const now = businessNow();
           const age = now - (detail.snapshot.captured_at ?? 0);
           if (age >= 0 && age < 15_000)
             nextDelay = Math.max(7500 - (now - started), 4000, 10_000 - age);
@@ -423,19 +426,19 @@ export default function TradingPage({ online, target, session, openChart }: { on
       stopped = true; clearTimeout(timer); stopStatus(); activeController?.abort();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [online, refresh, chartVisible, session, tab, accountId, accountsOpen, sheetOpen, directAccountId, routeAccount, needsPlanOrders]);
+  }, [revision, online, refresh, chartVisible, session, tab, accountId, accountsOpen, sheetOpen, directAccountId, routeAccount, needsPlanOrders]);
   useEffect(() => { if (!sheetOpen) { setDirty(false); setBusy(false); } }, [sheetOpen]);
-  const [freshnessCheckAt, setFreshnessCheckAt] = useState(Date.now());
+  const [freshnessCheckAt, setFreshnessCheckAt] = useState(businessNow());
   const freshnessAt = account?.identity.environment === "archived" ? undefined : Math.min(
     account?.observed_at ?? 0,
     account?.snapshot.captured_at ?? 0,
   );
   useEffect(() => {
-    setFreshnessCheckAt(Date.now());
+    setFreshnessCheckAt(businessNow());
     if (!freshnessAt) return;
-    const timer = setTimeout(() => setFreshnessCheckAt(Date.now()), Math.max(0, freshnessAt + 15_001 - Date.now()));
+    const timer = setTimeout(() => setFreshnessCheckAt(businessNow()), Math.max(0, freshnessAt + 15_001 - businessNow()));
     return () => clearTimeout(timer);
-  }, [freshnessAt]);
+  }, [revision,freshnessAt]);
   const stale = !archived && (!online || !verifiedRead || !freshnessAt || freshnessCheckAt > freshnessAt + 15_000);
   useEffect(()=>{
     const groups=account?.page?.group_cursors;
@@ -563,8 +566,8 @@ export default function TradingPage({ online, target, session, openChart }: { on
     <header className="mobile-title">
       <Button variant="plain" className="mobile-group-button trading-account-trigger"
         aria-label={account ? `选择交易账户，当前为${accountMode(account)} ${account.identity.currency}，${account.identity.broker} ${account.display_login ?? account.identity.login}${archived ? "" : `，${connection?.label}，交易许可已${enabled ? "开启" : "关闭"}`}` : "选择交易账户"}
-        aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account} onClick={() => setAccountsOpen(true)}>
-        {account ? <AccountIdentity account={account} connection={connection} permission={enabled} picker /> : "交易账户"}
+        aria-haspopup="dialog" aria-expanded={accountsOpen} disabled={!account || virtual} onClick={() => setAccountsOpen(true)}>
+        {account ? <AccountIdentity account={account} connection={connection} permission={virtual?undefined:enabled} picker={!virtual} /> : "交易账户"}
       </Button>
       <div className="mobile-header-actions">
         {tab==="plans" && <PlanHelpButton key={account?.id} account={account}/> }
@@ -643,7 +646,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         {route.page === "main" || route.page === "manage" ? <AccountIdentity account={account} connection={connection} permission={enabled} /> :
           route.page === "transfer" ? <span>{accountMode(account)} · {account.display_login}</span> :
           plan && route.page === "versions" ? <span>{plan.spec.title} · {accountMode(account)}账户</span> :
-          plan && ruleHeader?.order ? <span>{ruleHeader.order.symbol} · #{ruleHeader.order.ticket} · v{plan.approved_version ?? plan.version}</span> : plan && <span>{plan.spec.title} · v{plan.version} · {planPresentation(plan).label}</span>}
+          plan && ruleHeader?.order ? <span>{ruleHeader.order.symbol} · #{ruleHeader.order.ticket} · v{plan.approved_version ?? plan.version}</span> : plan && <span>{plan.spec.title} · v{plan.version} · {planPresentation(plan,businessNow()).label}</span>}
       </div> : undefined}
       manage={plan && route.page === "main" && plan.state !== "archived" && plan.approved_version && allowedToView
         ? () => pushPlan(plan.id, "manage") : undefined}>
@@ -714,7 +717,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </TradingOrderFacts>
         {currentOrder&&<TicketChart account={account} order={currentOrder} online={online}/>}
         {historical && plansForTicket(account.plans, detailOrder.ticket).length > 0 ? <div className="trading-linked-plans"><strong>关联计划</strong>{plansForTicket(account.plans, detailOrder.ticket).map(plan => {
-          const presentation = planPresentation(plan);
+          const presentation = planPresentation(plan,businessNow());
           const conflict = Object.hasOwn(plan.broker_review?.protection_conflicts || {}, detailOrder.ticket);
           const protection = conflict ? "券商保护待核对" : plan.watch?.protection_status === "done" ? "计划保护已确认" :
             plan.watch?.protection_status === "sent" ? "计划保护等待券商确认" : plan.watch?.protection_status === "no_improvement" ? "保留现有止损" : "保护状态见计划详情";

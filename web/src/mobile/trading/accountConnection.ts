@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
 import type { Account } from "./trading";
 
@@ -94,8 +95,9 @@ export function displayConnection(sample: ConnectionSample | undefined, online: 
 
 // Expire the visible evidence even when the next HTTP request fails.
 export function useConnectionClock(samples: Record<string, ConnectionSample | undefined>, active: boolean) {
+  const { now: businessNow } = useTradingEnvironment();
   const [clock, setClock] = useState(Date.now);
-  const at = Math.max(clock, Date.now());
+  const at = Math.max(clock, businessNow());
   const next = Math.min(...Object.values(samples).flatMap(sample => sample?.lastCapture ? [
     sample.lastCapture + EXECUTION_FRESH_MS + 1,
     sample.lastCapture + DISCONNECTED_AFTER_MS,
@@ -103,8 +105,8 @@ export function useConnectionClock(samples: Record<string, ConnectionSample | un
   ] : []).filter(deadline => deadline > at));
   useEffect(() => {
     if (!active) return;
-    const update = () => setClock(Date.now());
-    const timer = Number.isFinite(next) ? setTimeout(update, Math.max(0, next - Date.now())) : undefined;
+    const update = () => setClock(businessNow());
+    const timer = Number.isFinite(next) ? setTimeout(update, Math.max(0, next - businessNow())) : undefined;
     document.addEventListener("visibilitychange", update);
     return () => {
       clearTimeout(timer);

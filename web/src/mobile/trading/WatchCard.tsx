@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useRef, useState } from "react";
 import { logEvent } from "../logs";
 import {planPresentation} from "./planPresentation";
@@ -10,11 +11,11 @@ import { watchTotals } from "./watchMath";
 import type { Account, Plan } from "./trading";
 import "./watch-card.css";
 
-function recent(at?:number|null,ttl=15000) {
-  return !!at && Date.now()>=at && Date.now()-at<ttl;
+function recent(at?:number|null,ttl=15000,now=Date.now()) {
+  return !!at && now>=at && now-at<ttl;
 }
-function elapsed(at:number){
-  const seconds=Math.floor((Date.now()-at)/1000);
+function elapsed(at:number,now:number){
+  const seconds=Math.floor((now-at)/1000);
   return seconds>=0&&seconds<60?seconds+" 秒前":displayTime(at,true);
 }
 export function notificationStatus(account:Account) {
@@ -22,9 +23,8 @@ export function notificationStatus(account:Account) {
   return h?.notifications==="delivery_error"?"最近投递失败":h?.notifications==="phone_topic_missing"?"未配置":h?.notifications==="phone_delivery_disabled"?"已关闭":
     h?.notifications==="configured"&&recent(h.checked_at,90000)?"已配置 · 设备实收待核实":"投递状态待核实";
 }
-function watchIssue(account:Account, plan:Plan, stale:boolean) {
+function watchIssue(account:Account, plan:Plan, stale:boolean,now:number) {
   const snapshot=account.snapshot;
-  const now=Date.now();
   const symbols=new Set(plan.approved_spec?.steps.map(step=>step.intent.symbol) ?? []);
   const issues:string[]=[];
   if(plan.workflow?.interruption) issues.push("值守受阻");
@@ -32,7 +32,7 @@ function watchIssue(account:Account, plan:Plan, stale:boolean) {
     const session=account.watch_health?.market?.states[symbol];
     if(session?.until && session.until<=now) continue;
     if(session?.phase==="halted") issues.push(symbol+" · 券商限制待核对");
-    else if(!stale && snapshot.ea_online && snapshot.broker_online && recent(snapshot.captured_at) &&
+    else if(!stale && snapshot.ea_online && snapshot.broker_online && recent(snapshot.captured_at,15000,now) &&
       (session?.phase==="open" || session?.phase==="expected") && !fresh(snapshot.quotes?.[symbol],now))
       issues.push(symbol+" · 行情异常");
   }
@@ -41,17 +41,19 @@ function watchIssue(account:Account, plan:Plan, stale:boolean) {
 
 // Only diagnostic logging has a grace period. Verification and trading keep their own deadlines.
 function useLateUpdate(at:number|undefined) {
+  const { now: businessNow } = useTradingEnvironment();
   const [,refresh]=useState(0);
   const deadline=at && at+25_000;
   useEffect(()=>{
     if(!deadline)return;
-    const timer=setTimeout(()=>refresh(n=>n+1),Math.max(0,deadline-Date.now()));
+    const timer=setTimeout(()=>refresh(n=>n+1),Math.max(0,deadline-businessNow()));
     return ()=>clearTimeout(timer);
   },[deadline]);
-  return !!deadline && Date.now()>=deadline;
+  return !!deadline && businessNow()>=deadline;
 }
 
 export function PlanDiagnostics({account,online,stale}:{account:Account;online:boolean;stale:boolean}) {
+  const {now}=useTradingEnvironment();
   const s=account.snapshot;
   const worker=account.watch_health?.worker;
   const watching=account.plans.filter(p=>p.workflow?.group==="watching" && p.workflow.watch_orders?.length);
@@ -70,7 +72,7 @@ export function PlanDiagnostics({account,online,stale}:{account:Account;online:b
   for (const plan of account.plans) {
     const w = plan.workflow;
     if (w?.group === "ended" || !(w?.group === "watching" || w?.running || w?.watch_orders?.length)) continue;
-    const issue = watchIssue(account, plan, stale);
+    const issue = watchIssue(account, plan, stale,now());
     if (issue) issues.push(issue);
   }
   const message = !online ? "手机离线" : account.watch_v1 ? [...new Set(issues)].sort().join(" · ") : "";
@@ -88,15 +90,16 @@ export function PlanDiagnostics({account,online,stale}:{account:Account;online:b
   return null;
 }
 
-function watchCurrent(plan:Plan,stale:boolean) {
+function watchCurrent(plan:Plan,stale:boolean,now:number) {
   const w=plan.workflow;
-  return !stale && !!w?.watch_reliable && !w.position_conflict && recent(w.watch_verified_at) && !w.reconnecting && w.freshness!=="stale";
+  return !stale && !!w?.watch_reliable && !w.position_conflict && recent(w.watch_verified_at,15000,now) && !w.reconnecting && w.freshness!=="stale";
 }
 
 export function WatchCard({account,plan,stale,detail=false,hero=false,compact=false}:{compact?:boolean;account:Account;plan:Plan;stale:boolean;detail?:boolean;hero?:boolean}) {
+  const { now: businessNow } = useTradingEnvironment();
   const w=plan.workflow;
   if(!w?.watch_orders?.length||w.group==="ended")return null;
-  const live=watchCurrent(plan,stale);
+  const live=watchCurrent(plan,stale,businessNow());
   return <span className="oms-ticket-card" data-hero={hero}>
     {["position","pending"].map(status=>{
       const rows=w.watch_orders!.filter(o=>o.status===status);
@@ -128,11 +131,11 @@ export function WatchCard({account,plan,stale,detail=false,hero=false,compact=fa
           const buy=o.order_type==="buy_stop";
           const delta=(buy?Number(o.open_price)-Number(quote?.ask):Number(quote?.bid)-Number(o.open_price))/distanceSize(symbol);
           return <span key={o.ticket}>#{o.ticket} · {price(o.lots)} 手 @ {price(o.open_price)}
-            {!position&&o.order_type.endsWith("_stop")&&live&&fresh(quote,Date.now())&&Number.isFinite(delta)&&
+            {!position&&o.order_type.endsWith("_stop")&&live&&fresh(quote,businessNow())&&Number.isFinite(delta)&&
               (delta<=0?" · 到价，回执待核对":" · 距 "+(buy?"Ask ":"Bid ")+delta.toFixed(1)+" "+distanceUnit(symbol))}</span>;
         })}
       </span>;
     })}
-    {(detail||(!compact&&!live))&&<span className="watch-time">{live?"核实":"上次快照 · 当前待核实"} {w.watch_verified_at?elapsed(w.watch_verified_at):"—"}</span>}
+    {(detail||(!compact&&!live))&&<span className="watch-time">{live?"核实":"上次快照 · 当前待核实"} {w.watch_verified_at?elapsed(w.watch_verified_at,businessNow()):"—"}</span>}
   </span>;
 }

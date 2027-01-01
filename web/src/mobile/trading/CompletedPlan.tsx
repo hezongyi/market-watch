@@ -1,5 +1,6 @@
+import { useTradingEnvironment } from "./environment";
 import {useContext, useEffect, useState} from "react";
-import {api, errorMessage} from "../../api";
+import {errorMessage} from "../../api";
 import {Button} from "../components/ui/button";
 import {ShowLinkedOrder} from "./LinkedOrderSheet";
 
@@ -12,6 +13,7 @@ type Page = {items:PlanHistory[]; next_cursor:number|null};
 
 // Use the archive's fee and deduplication rules. A broker snapshot can omit older exits.
 export default function CompletedPlan({accountId,planId,currency,online,status,initial,openPlan}:Props) {
+  const { api } = useTradingEnvironment();
   const [record,setRecord]=useState<PlanHistory|null>();
   const [error,setError]=useState("");
   const [retry,setRetry]=useState(0);

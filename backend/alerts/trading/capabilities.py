@@ -9,6 +9,8 @@ from . import schemas as s
 
 
 def register(registry):
+    from ..simulation.sessions import CAPABILITY
+    registry.register(CAPABILITY)
     def list_accounts(ctx, q, db=None):
         if db is None:
             with transaction() as session:

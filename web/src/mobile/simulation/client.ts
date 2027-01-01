@@ -1,0 +1,183 @@
+import { api } from "../../api";
+import {
+  createTrading,
+  TradingSession,
+  type Account,
+} from "../trading/trading";
+import { readBarsWith } from "../trading/barsReader";
+import type { PlanBar } from "../trading/PlanCandleChart";
+
+type View = {
+  session_id: string;
+  account_id: string;
+  version: number;
+  at: number;
+  status: string;
+  state: Account;
+  history: unknown;
+  events: unknown;
+  bars: Record<string, PlanBar[]>;
+};
+type Reply = {
+  version: number;
+  session_id: string;
+  result?: unknown;
+  actions?: unknown[];
+  trace?: unknown[];
+};
+const endpoint = "/trading/simulations";
+export async function createSession(sample: string) {
+  const item = await api<Reply>(endpoint, {
+    action: "create",
+    params: { sample },
+    version: 0,
+    idempotency_key: crypto.randomUUID(),
+  });
+  return item.session_id;
+}
+
+export class SimulationClient {
+  view?: View;
+  pending = false;
+  closed = false;
+  constructor(
+    readonly id: string,
+    readonly changed: (v: View) => void,
+  ) {}
+  get account() {
+    return "sim-" + this.id;
+  }
+  async refresh() {
+    const v = await api<View>(endpoint, {
+      session_id: this.id,
+      account_id: this.account,
+      action: "inspect",
+      version: 0,
+      idempotency_key: crypto.randomUUID(),
+    });
+    if (
+      v.session_id !== this.id ||
+      v.state.id !== this.account ||
+      v.account_id !== this.account
+    )
+      throw Error("会话标识不匹配");
+    if (!this.closed && (!this.view || v.version > this.view.version)) {
+      this.view = v;
+      this.changed(v);
+    }
+  }
+  private reads = new Map<string, Promise<Reply>>();
+  action(action: string, params: Record<string, unknown> = {}) {
+    if (!["preview", "review", "trend", "entry_stop"].includes(action))
+      return this.send(action, params);
+    const key = JSON.stringify([action, params]);
+    const prior = this.reads.get(key);
+    if (prior) return prior;
+    const promise = this.send(action, params).finally(() =>
+      this.reads.delete(key),
+    );
+    this.reads.set(key, promise);
+    return promise;
+  }
+  private async send(action: string, params: Record<string, unknown> = {}) {
+    if (this.closed || !this.view || this.pending)
+      throw Error("请等待模拟会话同步");
+    this.pending = true;
+    try {
+      const req = {
+        session_id: this.id,
+        account_id: this.account,
+        action,
+        params,
+        version: this.view.version,
+        idempotency_key:
+          typeof params.idempotency_key === "string"
+            ? action+"-"+params.idempotency_key
+            : crypto.randomUUID(),
+      };
+      const reply = await api<Reply>(endpoint, req);
+      await this.refresh();
+      return reply;
+    } finally {
+      this.pending = false;
+    }
+  }
+  transport: typeof api = async <T>(
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    signal?.throwIfAborted();
+    if (this.closed || !this.view) throw Error("模拟会话已断开");
+    const [url, search] = path.split("?"),
+      query = new URLSearchParams(search);
+    const { account_id, ...params } = (body ?? {}) as Record<string, unknown>;
+    const id = account_id ?? query.get("account_id");
+    if (id != null && id !== this.account) throw Error("无法跨账户操作");
+    const state = this.view.state;
+    if (!body) {
+      if (url === "/trading/history/plans")
+        return structuredClone(this.view.history) as T;
+      if (url === "/trading/events")
+        return structuredClone(this.view.events) as T;
+      if (url === "/trading/accounts/summary" || url === "/trading/accounts")
+        return structuredClone({ items: [state] }) as T;
+      if (url === "/trading/state" || url === "/trading/overview")
+        return structuredClone(state) as T;
+      if (url.startsWith("/trading/plans/")) {
+        const plan = state.plans.find((p) => p.id === url.split("/").at(-1));
+        if (!plan) throw Error("模拟计划不可用");
+        return structuredClone(plan) as T;
+      }
+      if (
+        url === "/market-data/composites/chart/chart" &&
+        query.get("revision_id") === "rev"
+      ) {
+        const frame = query.get("timeframe")!,
+          bars = this.view.bars[frame];
+        if (!bars) throw Error("当前样例不支持该周期");
+        return {
+          bars: bars
+            .filter((b) => b.end <= Number(query.get("before")))
+            .slice(-Number(query.get("count"))),
+        } as T;
+      }
+      if (url === "/market-data/composites/chart")
+        return {
+          id: "chart",
+          active_revision_id: "rev",
+          frames: Object.keys(this.view.bars),
+        } as T;
+      if (url === "/trading/templates")
+        return { items: [], next_cursor: null } as T;
+    } else if (account_id === this.account) {
+      const operations: Record<string, string> = {
+        "/trading/plans": "save",
+        "/trading/preview-entry": "preview",
+        "/trading/preview": "review",
+        "/trading/trend-preview": "trend",
+        "/trading/entry-stop": "entry_stop",
+        "/trading/approve": "approve",
+        "/trading/commands": "manual",
+        "/trading/control": "control",
+        ["/trading/plans/" + params.plan_id + "/approve-and-start"]: "activate",
+        ["/trading/plans/" + params.plan_id + "/apply"]: "apply",
+      };
+      const action = operations[url];
+      if (action) return (await this.action(action, params)).result as T;
+    }
+    throw Error("此操作在虚拟会话中不可用");
+  };
+  trading = createTrading(this.transport, this.transport);
+  session = new TradingSession(undefined, this.transport, this.trading);
+  now = () => this.view?.at ?? 0;
+  environment = {
+    api: this.transport,
+    trading: this.trading,
+    now: this.now,
+    virtual: true,
+    revision: 0,
+    startLabel: "模拟启动",
+    readBars: readBarsWith.bind(null, this.transport),
+  };
+}

@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import {WatchCard,notificationStatus} from "./WatchCard";
 import {OrderProgress} from "./OrderParts";
 import {stopText} from "./CandleStopFields";
@@ -26,7 +27,7 @@ import type { PlanPage } from "./planRoute";
 import MobileSheet from "../MobileSheet";
 import { Archive, ArrowRightLeft, BookOpen, ChevronRight, Layers, Pencil, ListChecks, Pause, Play, TriangleAlert, Unlink, type LucideIcon } from "lucide-react";
 import {parseHealth} from "../health";
-import { api, ApiError, errorMessage } from "../../api";
+import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { MobileConfirm } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
@@ -36,7 +37,7 @@ import { triggerNames } from "./PositionRules";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline, { PlanEventDetail } from "./PlanWatchTimeline";
 import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, minuteWarning, planPresentation, singleEntryReceipt } from "./planPresentation";
-import { actions, orderTypes, phases, trading, type CaptureSource, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
+import { actions, orderTypes, phases, type CaptureSource, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
 
 const reasons: Record<string, string> = {
   CAPTURE_EVIDENCE_GAP: "行情观测有缺段，无法确认首次突破",
@@ -244,6 +245,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   session: TradingSession;
   exitSources?:Record<string,CaptureSource>;
 }) {
+  const { trading, virtual, startLabel, now: businessNow } = useTradingEnvironment();
   const [retry,setRetry]=useState<Awaited<ReturnType<typeof trading.reviewPortion>>>();
   const [release,setRelease]=useState<ReleaseReview>();
   const [impact,setImpact]=useState<ManualImpact>();
@@ -282,12 +284,12 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     finally { setBusy(false); busyChanged?.(false); }
   }
   const { watch: w, broker_review: review } = plan;
-  const presentation = planPresentation(plan);
+  const presentation = planPresentation(plan,businessNow());
   // The trigger moves when the full overview replaces the summary. Keep its dialogs mounted.
   const statusHelp = useStatusExplanation({plan, replay, cached: cached || !online});
   const { tone, group } = presentation;
   const remaining = useEntryRemaining(plan.spec.entry_deadline);
-  const now = Date.now();
+  const now = businessNow();
   const unapprovedRevision = plan.approved_version !== plan.version && (!plan.workflow || !!plan.workflow.candidate_version) && plan.state !== "archived";
   const freshDraft = isUnapprovedDraft(plan);
   const marketDraft = isMarketEntryDraft(plan);
@@ -457,7 +459,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
             <p>第 {retry.number} 份 · {displayTime(retry.trigger.observed_at,true)} 触发 · {retry.reason}</p>
             <p>当前价 {retry.price} · 最大点差 {retry.max_spread} · 允许偏离 {retry.max_deviation}</p>
             <p>派发截止 {displayTime(retry.deadline,true)}</p>
-            <Button disabled={disabled||busy||Date.now()>=retry.deadline} onClick={()=>void act("retry-"+retry.digest,async key=>{
+            <Button disabled={disabled||busy||businessNow()>=retry.deadline} onClick={()=>void act("retry-"+retry.digest,async key=>{
               await trading.retryPortion(accountId,retry,key);setRetry(undefined);
             })}>批准市价平仓 {retry.lots} 手</Button>
           </>}
@@ -494,7 +496,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     review.orders.length===plan.workflow?.watch_orders?.length&&review.orders.every(o=>plan.workflow!.watch_orders!.some(t=>t.ticket===o.ticket&&t.status===o.status));
   const showEntry=!filledEntry && !terminal && !unapprovedRevision && step?.module==="entry" && plan.approved_spec && !positions.length && !stopped;
   const ticketSummary=<><WatchCard account={account} plan={plan} detail stale={!!cached||!online}/>
-    <small className="watch-notice">外部通知 · {notificationStatus(account)}</small></>;
+    <small className="watch-notice">{virtual?"模拟通知 · 不外发":"外部通知 · "+notificationStatus(account)}</small></>;
   const actionFooter=editorDraft||renewal||unbound||pendingAmendment||waitingForApproval||(canActivate&&!filledEntry)||archiveAction||error||quoteNotice;
   const statusLine=<div className="oms-current-status">
     {statusHelp.trigger}
@@ -613,7 +615,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         <span>余单仍可能成交{plan.watch_protection?"，不补挂、不滚动":""}</span></div>}
       {ticketSummary}
     </section>}
-    {account.watch_v1&&!showHistory&&!held&&!pendingCard&&<><WatchCard account={account} plan={plan} detail stale={!!cached||!online}/><small>外部通知 · {notificationStatus(account)}</small></>}
+    {account.watch_v1&&!showHistory&&!held&&!pendingCard&&<><WatchCard account={account} plan={plan} detail stale={!!cached||!online}/><small>{virtual?"模拟通知 · 不外发":"外部通知 · "+notificationStatus(account)}</small></>}
     {showHistory ?
       <section ref={historyPanel} aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
         status={(replay && historyLabel(replay)) || label}
@@ -624,7 +626,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         <button type="button" className="watch-open" onClick={()=>navigate("positions")}>
           <WatchCard account={account} plan={plan} detail hero stale={!!cached||!online}/>
         </button>
-      </section><small className="watch-notice">外部通知 · {notificationStatus(account)}</small></>:undefined}
+      </section><small className="watch-notice">{virtual?"模拟通知 · 不外发":"外部通知 · "+notificationStatus(account)}</small></>:undefined}
       onAdd={presentation.single && editable ? ()=>navigate("edit") : undefined} disabled={disabled||busy}/> :
     showEntry ?
       <div ref={entryPanel}><EntryWatch plan={plan} account={account} step={step} live={online&&!cached&&!plan.workflow?.reconnecting&&plan.workflow?.freshness!=="stale"} pending={!!review?.orders.length}
@@ -745,7 +747,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       </Button>}
       {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}
       {waitingForApproval&&blockedPolicy&&<p role="alert">{needsTouch?"旧版入场须明确改为长期触价挂单后重新审阅":"当前账户未开放触价计划"}</p>}
-      {waitingForApproval && !blockedPolicy && deferredDraft && currentReview?.activation?.enabled && !reviewing &&
+      {!virtual && waitingForApproval && !blockedPolicy && deferredDraft && currentReview?.activation?.enabled && !reviewing &&
         <Button variant="outline" disabled={draftDisabled||busy||!currentReview.valid}
           onClick={()=>void act("approveOnly",async key=>updated(await trading.approveEntry(accountId,plan,key,account.watch_v1?currentReview?.activation:undefined)),true)}>仅批准</Button>}
       {waitingForApproval && !blockedPolicy && !plan.spec.split_entry && !reviewing && <Button disabled={(deferredDraft ? draftDisabled || !currentReview?.valid : disabled) || busy || (!deferredDraft && needsCheck)} onClick={() => void act("approve", async key => {
@@ -756,7 +758,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
           return;
         }
         if(initial){
-          await confirmInitial(accountId,plan,key,initialReviews.current);
+          await confirmInitial(accountId,plan,key,initialReviews.current,trading);
           return;
         }
         const preview = await trading.preview(accountId, plan.id);
@@ -767,7 +769,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         }
         const approved = await trading.approve(accountId, plan, key,impact?.impact_digest);
         if (w) await trading.control(accountId, approved, "activate", keys.current.start ||= crypto.randomUUID());
-      }, deferredDraft)} className={marketDraft ? "draft-approve" : undefined}>{deferredDraft ? currentReview?.activation?.enabled ? "批准并启动值守" : "批准计划" : initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
+      }, deferredDraft)} className={marketDraft ? "draft-approve" : undefined}>{deferredDraft ? currentReview?.activation?.enabled ? startLabel : "批准计划" : initial?"批准并立即入场":w ? "批准并启用值守" : "批准当前版本"}</Button>}
       {marketDraft && !draftExpired && <Button variant="outline" disabled={draftDisabled || busy} onClick={() => void act("refreshEntry", async key => {
         const refreshed = await trading.refreshEntry(accountId, plan, key);
         updated(refreshed);
@@ -804,9 +806,10 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
 }
 
 function NotificationStatus({authorized}:{authorized:boolean}){
+  const { api,virtual } = useTradingEnvironment();
   const [status,setStatus]=useState("外部通道状态待核实");
   useEffect(()=>{
-    if(!authorized)return;
+    if(!authorized||virtual)return;
     const controller=new AbortController();
     api("/health",undefined,controller.signal).then(parseHealth).then(h=>{
       if(controller.signal.aborted)return;
@@ -816,5 +819,6 @@ function NotificationStatus({authorized}:{authorized:boolean}){
     }).catch(()=>{ /* A failed health check cannot establish delivery. */ });
     return ()=>controller.abort();
   },[authorized]);
+  if(virtual)return <p>模拟通知 · 不外发</p>;
   return <p>站内通知 · {authorized?status:"未授权外部通知"}</p>;
 }

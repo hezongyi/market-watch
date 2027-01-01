@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import WatchReview, {type EntryQuote} from "./WatchReview";
 import {notificationStatus} from "./WatchCard";
 import {OrderParts} from "./OrderParts";
@@ -34,7 +35,7 @@ import { TemplateList, TemplateEditor } from "./TemplateLibrary";
 import { PlanModule, PlanRuleModule, scaleSummary, type PlanModuleName } from "./PlanModules";
 import TradingDisclosure from "./TradingDisclosure";
 import type { ManagementPlanDraft } from "./HoldingHandoff";
-import { trading, type Account, type Plan, type Recipe, type Spec, type Step } from "./trading";
+import { type Account, type Plan, type Recipe, type Spec, type Step } from "./trading";
 
 import TrendLineEditor from "./TrendLineEditor";
 import {RuleFrame} from "./TrendCard";
@@ -107,6 +108,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   online: boolean; changed(): void; close(): void; openSaved(plan: Plan): void;
   renderManagement(draft: ManagementPlanDraft, stateChanged: (dirty: boolean, busy: boolean) => void): ReactNode;
 }) {
+  const { trading, virtual, startLabel, now: businessNow } = useTradingEnvironment();
   const watch=account.watch_v1===true;
   const symbols=watch?(account.snapshot.instruments??[]).filter(i=>i.trade_allowed&&account.trend_pending?.symbols?.[i.symbol]?.gtc?.rolling&&
     (account.exit_sources?.[i.symbol]||account.capture_sources?.[i.symbol])).map(i=>i.symbol):legacySymbols;
@@ -196,7 +198,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [stage, setStage] = useState<"form" | "review">("form");
   const [plan, setPlan] = useState(initialDraft);
   const remaining = useEntryRemaining(stage==="review" && plan ? plan.spec.entry_deadline : undefined);
-  const expired = !!plan?.spec.entry_deadline && plan.spec.entry_deadline <= Date.now();
+  const expired = !!plan?.spec.entry_deadline && plan.spec.entry_deadline <= businessNow();
   const [result, setResult] = useState("");
   const [draftSaved, setDraftSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -211,12 +213,12 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const captureSource = account.capture_sources?.[symbol] ?? account.exit_sources?.[symbol];
   const capture = mode === "capture";
   const curve = mode === "trend" || mode === "sma20_v1";
-  const hasRecentQuote = online && fresh(quote,Date.now());
+  const hasRecentQuote = online && fresh(quote,businessNow());
   const editingEntry=(watch||openModule==="entry")&&!choosingTemplate&&stage==="form";
   const [,refreshQuote]=useState(0);
   useEffect(()=>{
     if(!editingEntry||!quote||!hasRecentQuote)return;
-    const timer=window.setTimeout(()=>refreshQuote(n=>n+1),quote.observed_at+15001-Date.now());
+    const timer=window.setTimeout(()=>refreshQuote(n=>n+1),quote.observed_at+15001-businessNow());
     return ()=>window.clearTimeout(timer);
   },[editingEntry,hasRecentQuote,quote?.observed_at]);
   const smaFrames=account.entry_indicators?.[symbol] ?? [];
@@ -256,7 +258,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [openingEstimates,setOpeningEstimates]=useState<OpeningEstimate[]>();
   const reference=opening?.reference;
   const referenceQuote = reference ? {bid:reference.bid??reference.close!,ask:reference.ask??reference.close!}
-    : quote && (!account.opening_editor_v2||hasRecentQuote) && quote.observed_at > 0 && quote.observed_at <= Date.now() &&
+    : quote && (!account.opening_editor_v2||hasRecentQuote) && quote.observed_at > 0 && quote.observed_at <= businessNow() &&
     +quote.bid > 0 && +quote.ask >= +quote.bid ? quote : undefined;
   const derived = !side ? "" : rolling ? side+(pendingKind==="limit"?"_limit":"_stop") : onClose ? side : offset ? side + "_stop" : pendingKind === "auto" ? pendingType(side, target, referenceQuote)
     : `${side}_${pendingKind}`;
@@ -312,7 +314,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     atrPeriod:Number(bufferPeriod),authoritative:useServerAtr ? offsetData ?? {} : undefined,
     above:onClose||rolling?direction==="above":side==="buy",onClose,deviation,budget,lots,loss,risk,groupLimit:scale?.limit,online};
   const calculationBars=invalidSource||!online ? [] : bars??[];
-  const referenceEntry=stopRule||rolling?entryPreview(inputs,calculationBars).entry:0;
+  const referenceEntry=stopRule||rolling?entryPreview(inputs,calculationBars,businessNow()).entry:0;
   const validDecimal=(v:string)=>/^\d{1,18}(\.\d{1,10})?$/.test(v)&&+v>0;
   const sizing=instrument&&Number.isFinite(referenceEntry)&&referenceEntry>0&&
     [lots,loss,risk,deviation,...(!capture&&tp?[tp]:[]),...(scale?.limit?[scale.limit]:[])].every(validDecimal)?
@@ -331,7 +333,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const previousRoot=useStopPrice(account.id,symbol,side,comparing&&editingEntry&&online?source?.revision_id:undefined,
     comparing?defaultStop(timeframe,1):undefined,sizing?{...sizing,legacy_capture_sample:true}:undefined);
   const effectiveSL=stopRule?root?.sl??"":sl;
-  const preview=entryPreview({...inputs,sl:effectiveSL},calculationBars);
+  const preview=entryPreview({...inputs,sl:effectiveSL},calculationBars,businessNow());
   if(rolling&&root?.trend)preview.entry=Number(root.trend.price);
   if((stopRule||rolling)&&sizing&&preview.estimate){
     const metrics=preview.estimate;
@@ -569,7 +571,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     if (!symbol || !side) throw new Error("请选择品种和持仓方向");
     if (!entryEnabled) {
       if(scale?.policy&&!rules.length&&instrument){
-        const spec:Spec={schema_version:2,title:title.trim()||symbol+" · 待加入持仓",steps:[],expires_at:Date.now()+draftDays*86400000,max_account_risk_usd:risk};
+        const spec:Spec={schema_version:2,title:title.trim()||symbol+" · 待加入持仓",steps:[],expires_at:businessNow()+draftDays*86400000,max_account_risk_usd:risk};
         addScale(spec,"",{symbol,order_type:side,open_price:""},scale,instrument.version,spread,deviation,loss);
         return persist(spec);
       }
@@ -578,7 +580,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       return persist({
         ...initialDraft?.spec,
         schema_version: 2, title: title.trim() || managementTitle(symbol, side, rules),
-        expires_at: Date.now() + duration * 3600000, max_account_risk_usd: initialDraft?.spec.max_account_risk_usd ?? "10", steps: [],
+        expires_at: businessNow() + duration * 3600000, max_account_risk_usd: initialDraft?.spec.max_account_risk_usd ?? "10", steps: [],
         management_rules: {
           symbol, side, hours: duration,
           rules: rules.map(rule => {
@@ -622,7 +624,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       if (!(Number(value) > 0)) throw new Error(label + "须大于 0");
     if (!days) throw new Error("请重新选择管理期限，模板不会自动授权持续管理");
     if ((!touchMode && !deadlines.current.entry && !(Number(hours) > 0)) || (days!=="until_flat" && !deadlines.current.management && !(Number(days) > 0))) throw new Error("有效期须大于 0");
-    const now = Date.now();
+    const now = businessNow();
     const deadline = deadlines.current.entry ?? now + Number(hours) * 3600000;
     const until = days==="until_flat" ? null : deadlines.current.management ?? deadline + Number(days) * 86400000;
     let spec: Spec;
@@ -701,7 +703,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     const selectable=eligible && opening?.status==="closed" && !opening.reason;
     if(eligible && !selectable && (policyDirty || (plan?.spec.opening_policy_v3??plan?.spec.opening_policy_v2) || choice.strategy!=="original_only"))
       throw new Error(opening?.reason||"开市策略待核验，请确认最新时段后再审阅");
-    if(selectable && choice.dispatch_until!=null && choice.dispatch_until<=Date.now()) throw new Error("请选择未来有效的最晚派发时间");
+    if(selectable && choice.dispatch_until!=null && choice.dispatch_until<=businessNow()) throw new Error("请选择未来有效的最晚派发时间");
     if(selectable && (choice.strategy==="chase"||choice.strategy==="improve") && !opening.market)
       throw new Error("当前终端无法核验市价偏离，请重新选择开市策略");
     return persist(spec,selectable ? {...choice,clock:opening.clock} : undefined);
@@ -1013,11 +1015,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       <Button disabled={busy||!online} onClick={()=>void perform(saveForReview)}>重新核验开市策略</Button> : plan.approved_version===plan.version
       ? <Button disabled={expired || busy || !online} onClick={() => void perform(enable)}>启动值守</Button>
       : activation?.enabled ? <>
-        <Button variant="outline" disabled={expired || busy || !online} onClick={()=>void perform(approve)}>仅批准</Button>
+        {!virtual&&<Button variant="outline" disabled={expired || busy || !online} onClick={()=>void perform(approve)}>仅批准</Button>}
         <Button disabled={expired || busy || !online} onClick={()=>void perform(async()=>{
           const result=await session.approveAndStart(account.id,plan,activation);
           changed();openSaved(result);
-        })}>批准并启动值守</Button>
+        })}>{startLabel}</Button>
       </> : <Button disabled={expired || busy || !online} onClick={() => void perform(approve)}>批准计划</Button>);
   }
 
@@ -1042,7 +1044,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     !validDecimal(sl)||!validParts(parts)||!allocation.length?"请核对固定止损、手数与份数":
     guard&&!validDecimal(guard.value??"")?"请填写保本触发价":showTp&&!validDecimal(tp)?"请填写固定止盈":
     guard&&showTp&&(+tp-Number(guard.value))*(side==="buy"?1:-1)<=0?"止盈必须比保本触发价更远":
-    !root?.budget||!root?.trend||!root.estimated_at||Date.now()-root.estimated_at>=15000||root.estimated_at>Date.now()+3000?root?.message||root?.budget_error||"等待趋势线与风险核验":preview.estimate?.error||"");
+    !root?.budget||!root?.trend||!root.estimated_at||businessNow()-root.estimated_at>=15000||root.estimated_at>businessNow()+3000?root?.message||root?.budget_error||"等待趋势线与风险核验":preview.estimate?.error||"");
   const entrySummary = watch&&!side?"请选择品种和方向":watch?[phrase,points.length===2&&root?.trend?.price||"待核验",lots&&lots+" 手",allocation.length?allocation.length+" 份":"请求 "+parts+" 份","止损 "+(sl||"待填")].filter(Boolean).join(" · "):entryEnabled ? [
     capture ? `${timeframe} 回撤做${side==="buy"?"多":"空"}` : phrase || "挂单入场",
     stopRule&&stopText(stopRule,side==="buy"),
@@ -1376,7 +1378,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       </div>
       {watch&&<div className="watch-policy">
         {touchMode&&<span>长期有效（GTC） · 成交后持续管理至全部平仓</span>}
-        <span>执行通知 · {notificationStatus(account)}</span>
+        <span>{virtual?"模拟通知 · 不外发":"执行通知 · "+notificationStatus(account)}</span>
       </div>}
       {draftSaved && <p role="status" className="more-description">{needsVerification?"草稿已保存 · 行情待核验，恢复后请重新核验":"草稿已保存"}</p>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}

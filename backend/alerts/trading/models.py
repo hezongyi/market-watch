@@ -317,3 +317,16 @@ class WorkflowReceipt(Base):
     key: Mapped[str] = mapped_column(String(100), primary_key=True)
     subject: Mapped[str] = mapped_column(String(80))
     operation: Mapped[str] = mapped_column(String(50))
+
+
+class Simulation(Base):
+    """Only opaque sandbox checkpoints, projected views and operation receipts."""
+    __tablename__ = "oms_simulations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(100))
+    version: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(20))
+    checkpoint: Mapped[dict] = mapped_column(JSON)
+    view: Mapped[dict] = mapped_column(JSON)
+    receipts: Mapped[dict] = mapped_column(JSON)

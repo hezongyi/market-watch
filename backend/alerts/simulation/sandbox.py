@@ -104,7 +104,7 @@ def restrict():
     raise RuntimeError("Networking available")
 
 
-def execute():
+def execute(request=None):
     # Installed API uses /app for the packaged adapter and backend source.
     root = Path(__file__).resolve().parents[3]
     if not (root / "adapters/mt4/agent/mock.py").is_file():
@@ -122,7 +122,7 @@ def execute():
         )
         result = subprocess.run(
             [sys.executable, "-m", "alerts.simulation.sandbox"],
-            stdin=subprocess.DEVNULL,
+            input=json.dumps(request).encode(),
             capture_output=True,
             cwd=home,
             env=env,
@@ -137,6 +137,21 @@ def execute():
 
 if __name__ == "__main__":
     restrict()
+    request = json.load(sys.stdin)
+    if request is not None:
+        from fastapi.encoders import jsonable_encoder
+        from pydantic import ValidationError
+
+        from ..capabilities.context import CapabilityError
+        from .interactive import handle
+
+        try:
+            print(json.dumps(jsonable_encoder(handle(request))))
+        except CapabilityError as e:
+            print(json.dumps({"error": e.message}))
+        except (ValidationError, ValueError, KeyError, ArithmeticError):
+            print(json.dumps({"error": "请核对模拟参数"}))
+        sys.exit(0)
     from .example import run
 
     cases = [run(buy) for buy in (True, False)]

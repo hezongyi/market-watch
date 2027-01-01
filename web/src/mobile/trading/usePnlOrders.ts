@@ -1,8 +1,10 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
-import { trading, type Account } from "./trading";
+import { type Account } from "./trading";
 
 // Read paginated orders from one broker snapshot; never sum across generations.
 export function usePnlOrders(account: Account | undefined, active: boolean) {
+  const { trading } = useTradingEnvironment();
   const [saved, setSaved] = useState<Account>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -20,7 +22,7 @@ export function usePnlOrders(account: Account | undefined, active: boolean) {
           controller.signal,
         );
         if (first.id !== account.id) throw new Error("订单账户不符");
-        const orders = await readOrderPages(first, controller.signal);
+        const orders = await readOrderPages(first, controller.signal,trading);
         if (!controller.signal.aborted)
           setSaved({ ...first, snapshot: { ...first.snapshot, orders } });
       } catch (e) {
@@ -54,11 +56,11 @@ export function usePnlOrders(account: Account | undefined, active: boolean) {
   };
 }
 
-export async function readOrderPages(first: Account, signal: AbortSignal) {
+export async function readOrderPages(first: Account, signal: AbortSignal,client:typeof import("./trading").trading) {
   const orders = [...first.snapshot.orders];
   let offset = first.page?.next_order_offset;
   while (offset != null) {
-    const next = await trading.state(first.id, "order_offset", offset, signal);
+    const next = await client.state(first.id, "order_offset", offset, signal);
     if (
       next.id !== first.id ||
       next.generation !== first.generation ||

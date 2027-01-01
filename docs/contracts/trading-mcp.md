@@ -321,3 +321,16 @@ consume another ladder step.
 仅触价首仓的整组全平退出步骤可显式设置 `cancel_entry_remainder: true`，需要 `close_remaining`、`selected_positions` 及指向同一首仓的 trigger、targets 和 position_step。默认保留首仓余单。用户撤单和获批联动均须等券商核实，不能用请求已登记表示已撤。
 
 `ALERTS_OMS_TICKET_TERMS` 是按账户 ID 索引的 JSON 对象。可设置 `order_limit`（委托及持仓总数）、`managed_limit`（管理容量）和 `minimum_fee`（按品种指定的每票最低往返佣金，账户币种）。依据券商条款在 API、网关与 worker 一致配置。未设置时仅按系统容量和可观测佣金核算，无法证明券商未公布的限额或最低费。明确拒单后应核实原票。
+
+## 隔离开发模拟 · MW-v2.15.0 R4
+
+只有显式打开 `ALERTS_OMS_DEVELOPMENT_SIMULATION` 的开发环境可用。手机沿用登录及 CSRF。Agent 需要 `trading:validate` 和 `ALERTS_OMS_SIMULATION_AGENTS` 中的明确授权。该范围不包含正式交易读写、外发或批准权。仅在拥有的会话或所有者明确共享的会话中操作。关闭开关或撤销权限后，历史请求重试也会被拒绝。
+
+MCP `trading_simulation` 与 `POST /api/trading/simulations` 共用以下契约。创建示例为 `{"action":"create","version":0,"idempotency_key":"demo-one","params":{"sample":"sell"}}`。样例可选 empty、buy、sell。使用返回的 session_id、account_id、version 和新 idempotency_key 发起后续操作。账户号必须等于 sim- 加当前会话号，禁止带 MT4 信息。
+
+- inspect 返回虚拟 UTC 毫秒时间、状态、版本、OMS 投影和可见 K 线。读取后按新版本操作，发生冲突时先重取，禁止盲重发。
+- advance 的 unit 为 up、down、bar、day 或 week。quote 提供 EURUSD 的 bid、ask 小数字符串。target 提供当前 ticket 及 entry、protect、sl 或 tp。报价路径记录在 trace，实际指令在 actions。
+- save、preview、activate、apply、control 使用现有 OMS 请求体去掉 account_id，在 params 内传递。模拟授权只对隔离副本有效。
+- pause、resume、end 不带参数。share 的 agent 指定一个已授权 Agent 或 mobile，省略 agent 取消共享。结束后仅保留结果，重做另建会话。
+
+现阶段不支持向虚拟账户导入真实指令或 MT4 凭据。客户端断线后先 inspect 检查版本，再按相同参数及原幂等键查询操作结果。

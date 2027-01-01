@@ -195,6 +195,9 @@ class Adapter:
                     raise CapabilityError("DEADLINE_EXCEEDED", "Call budget expired", True)
                 cap = self.registry.resolve(name, ctx.scopes)
                 body = cap.input_model.model_validate(arguments)
+                if cap.name == "trading_simulation":
+                    # Simulation authorizes both short transactions around the isolated process.
+                    return response(await self.threaded(cap.handler, ctx, body))
                 if cap.effect == "write":
                     return response(await self.threaded(write_operation, ctx, cap, body))
 

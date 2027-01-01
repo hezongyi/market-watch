@@ -14,6 +14,7 @@ class Tape:
         self.quotes = {}
         self.minutes = {}
         self.listeners = []
+        self._closed = {}
 
     def advance(self, at):
         if type(at) is not int or at < self.at:
@@ -52,12 +53,23 @@ class Tape:
         )
 
     def closed(self, symbol, frame, at):
-        rows = {}
+        # Aggregate an immutable closed prefix once. A cursor may never see a later bar.
+        limit = min(at, self.at)
+        rows = self._closed.setdefault((symbol, frame), [])
+        start, end = 0, 0
+        if rows:
+            start = end = rows[-1]["end"]
+        if end and limit < end:
+            return [row for row in rows if row["end"] <= limit]
+        bucket = {}
         for minute in self.minutes.get(symbol, {}).values():
-            start, end = period(minute["start"], frame, "ny17")
-            if end > min(at, self.at):
+            if rows and minute["start"] < rows[-1]["end"]:
+                continue
+            if minute["start"] >= end:
+                start, end = period(minute["start"], frame, "ny17")
+            if end > limit:
                 break
-            row = rows.setdefault(
+            row = bucket.setdefault(
                 start,
                 dict(
                     start=start,
@@ -77,10 +89,11 @@ class Tape:
                 observed_minutes=row["observed_minutes"] + 1,
             )
             row["complete"] = row["observed_minutes"] * 60000 == end - start
-        return [
+        rows.extend(
             {k: str(v) if isinstance(v, Decimal) else v for k, v in row.items()}
-            for row in rows.values()
-        ]
+            for row in bucket.values()
+        )
+        return list(rows)
 
 
 IDENTITY = dict(

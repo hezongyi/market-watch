@@ -88,7 +88,7 @@ def example(buy):
     )
 
 
-def seed(db, snap):
+def seed(db, snap, first=START - 6 * HOUR):
     rules = dict(aggregation_calendar="ny17", symbol="EURUSD")
     scope = "workspace:default"
     for row in (
@@ -108,7 +108,7 @@ def seed(db, snap):
         st.HistoryVersion(
             id="past",
             dataset_id="feed",
-            start=START - 6 * HOUR,
+            start=first,
             end=START,
             cursor=START,
             status="published",

@@ -1,6 +1,7 @@
+import { useTradingEnvironment } from "./environment";
 import { PnlTiles, PnlTotals, useDistributionView } from "./PnlDistribution";
 import { useEffect, useState } from "react";
-import { api, errorMessage } from "../../api";
+import { errorMessage } from "../../api";
 import MobileSheet from "../MobileSheet";
 import { Button } from "../components/ui/button";
 import { rangeLabel, historyQuery, type HistoryFilters } from "./ArchiveFilters";
@@ -47,6 +48,7 @@ export default function ArchivePnlSheet({
   changeGroup(): void;
   plans: boolean;
 }) {
+  const { api } = useTradingEnvironment();
   const [result, setResult] = useState<{ serial: string; summary: Summary }>();
   const [loading, setLoading] = useState(false),
     [error, setError] = useState(""),

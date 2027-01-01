@@ -308,12 +308,12 @@ function present(key: StatusKey, detail?: string): Presentation {
   return { key, group, tone, label, detail: detail || (group === "ended" ? meaning : action) };
 }
 
-export function versionNote(p: Plan) {
+export function versionNote(p: Plan,at=Date.now()) {
   const w = p.workflow;
   if (!p.approved_version || p.approved_version === p.version || (w && !w.candidate_version)) return;
   const active = w?.running && w.active_version === p.approved_version;
   const old = active ? (w?.managing ? "仍在管理" : "仍在值守") : "";
-  const expired = (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now();
+  const expired = (p.spec.entry_deadline ?? draftDeadline(p)) <= at;
   return (
     "v" +
     p.version +
@@ -330,14 +330,14 @@ export function minuteWarning(w?: Plan["workflow"]) {
   return label + " · " + m.used + "/" + m.limit + " 条，正在自动核对";
 }
 
-export function planPresentation(p: Plan): Presentation {
+export function planPresentation(p: Plan,at=Date.now()): Presentation {
   const w = p.workflow;
   const base = legacyPresentation(p);
   const group = w ? (w.group === "watching" ? "watch" : w.group === "ended" ? "ended" : "attention") : base.group;
   const phase = w?.phase;
   const q = w?.quality;
   const draft = isUnapprovedDraft(p);
-  const expiry = draft && draftDeadline(p) <= Date.now();
+  const expiry = draft && draftDeadline(p) <= at;
   let key: StatusKey;
   if (phase === "unknown" || base.tone === "unknown")
     return present("unknown", base.tone === "unknown" ? base.detail : undefined);
@@ -425,7 +425,7 @@ export function planPresentation(p: Plan): Presentation {
     const kind = entry?.order_type && pendingSide[entry.order_type];
     const pending = entry?.price && kind ? "待挂 " + kind + " · " + entry.price : undefined;
     const clock=p.entry_preparation?.opening;
-    const moment=Date.now();
+    const moment=at;
     const recovery=clock?.deadline && !clock.terminal && !clock.ordinary && moment<clock.deadline ?
       clock.window && clock.start ?
         (moment>=clock.window?"开市窗口已结束，正在核对":
@@ -447,7 +447,7 @@ export function planPresentation(p: Plan): Presentation {
   else if (key === "renewal") view.detail = "仍有 " + w.positions + " 笔持仓 · 动态管理已停止";
   else if (key === "paused" && w.pending) view.detail = "仍有挂单，撤单确认前可能成交";
   else if (key === "pending") view.detail = p.entry_preparation?.opening?.branch==="retest" && p.watch?.next ? p.watch.next : "等待成交或撤单确认";
-  if (key === "candidate" && (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now())
+  if (key === "candidate" && (p.spec.entry_deadline ?? draftDeadline(p)) <= at)
     view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;
   if (w.freshness === "stale" && w.pending > 0) notes.push("挂单为上次记录，等待核对");

@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { reasons } from "./planPresentation";
 import { displayDecimal, money } from "./format";
 import { useEffect, useState } from "react";
@@ -26,6 +27,7 @@ export function entryEstimate(preview: Awaited<ReturnType<typeof trading.preview
 }
 
 export function useEntryRemaining(deadline?: number | null) {
+  const { now: businessNow } = useTradingEnvironment();
   const [,refresh] = useState(0);
   useEffect(() => {
     if (!deadline) return;
@@ -33,7 +35,7 @@ export function useEntryRemaining(deadline?: number | null) {
     function sync() {
       clearTimeout(timer);
       refresh(n => n+1);
-      const left = Number(deadline) - Date.now();
+      const left = Number(deadline) - businessNow();
       if (left > 0) timer = window.setTimeout(sync, (left-1) % (left>60000 ? 60000 : 1000) + 1);
     }
     sync();
@@ -41,7 +43,7 @@ export function useEntryRemaining(deadline?: number | null) {
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", sync); };
   },[deadline]);
   if (!deadline) return "";
-  const ms = deadline-Date.now();
+  const ms = deadline-businessNow();
   if (ms<=0) return "入场已截止";
   if (ms<=60000) return `剩余 ${Math.ceil(ms/1000)} 秒`;
   const minutes = Math.ceil(ms/60000);

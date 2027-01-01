@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { ReviewNotice } from "./ReviewNotice";
 import { RuleChoice } from "./RuleChoice";
 import TransferPicker from "./TransferPicker";
@@ -22,7 +23,7 @@ import { PlanModule, PlanRuleModule, scaleSummary, type PlanModuleName } from ".
 import TradingDisclosure from "./TradingDisclosure";
 import { isUnboundManagement } from "./planPresentation";
 import { AccountIdentity } from "./AccountIdentity";
-import { trading, type Recipe, type Account, type AmendmentReview, type Order, type PendingAmendment, type Plan, type Spec, type Step, type TradingSession } from "./trading";
+import { type Recipe, type Account, type AmendmentReview, type Order, type PendingAmendment, type Plan, type Spec, type Step, type TradingSession } from "./trading";
 
 type Start = { focusAdd?:boolean; manualOnly?:boolean; join?:boolean; edit?:boolean; source?:Plan; ticket?:string; draft?:Plan };
 type ManagementRules = { title:string; rules:Rule[]; hours:string; scale?:ScaleIn };
@@ -85,6 +86,7 @@ function managedLimits(plan: Plan | undefined, order: Order) {
 }
 
 export default function HoldingHandoff({account,orders,start,disabled,done,stateChanged,composer,footer,session,attemptKey}:Props) {
+  const { trading, now: businessNow } = useTradingEnvironment();
   const formId = useId();
   const [pool]=useState(()=>orders.filter(o=>o.status==="position"));
   const sourceId=!composer && !start.edit && !start.join && !start.draft ?
@@ -228,13 +230,13 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
     const contract=account.snapshot.instruments?.find(i=>i.symbol===first.symbol);
     if(!contract || !managementSpread[first.symbol]) throw new Error("缺少可托管的交易合约");
     const spec:Spec={schema_version:2,title:title.trim() || first.symbol+" 持仓管理",
-      expires_at:Date.now()+Math.round(Number(hours)*3600000),max_account_risk_usd:scale ? budget : "",steps:[],
+      expires_at:businessNow()+Math.round(Number(hours)*3600000),max_account_risk_usd:scale ? budget : "",steps:[],
       ...host?.approved_spec,external:{},positions:{},takeover:{}};
     if (savedRules && host?.spec.management_rules) {
       spec.management_rules=host.spec.management_rules;
       if (host && isUnboundManagement(host)) {
         spec.title=host.spec.title;
-        spec.expires_at=Date.now()+savedRules.hours*3600000;
+        spec.expires_at=businessNow()+savedRules.hours*3600000;
         spec.max_account_risk_usd=host.spec.max_account_risk_usd;
       }
     }
@@ -243,7 +245,7 @@ export default function HoldingHandoff({account,orders,start,disabled,done,state
       spec.expires_at=null;
     } else if(spec.management_end==="until_flat" || (start.edit && host?.state==="expired")){
       spec.management_end="fixed";
-      spec.expires_at=Date.now()+Math.round(Number(hours)*3600000);
+      spec.expires_at=businessNow()+Math.round(Number(hours)*3600000);
     }
     spec.steps = [...spec.steps];
     // Only the new external bindings in this draft may share a new group.

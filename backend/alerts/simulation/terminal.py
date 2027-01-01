@@ -6,7 +6,9 @@ from decimal import Decimal
 from adapters.mt4.agent.journal import canonical
 from adapters.mt4.agent.mock import MockTerminal
 
+from ..domain import Calendar, scheduled_open
 from ..storage import instant
+from ..trading.domain import check_order_grid
 from .market import IDENTITY
 
 
@@ -26,7 +28,47 @@ class VirtualTerminal(MockTerminal):
 
     def execute(self, frame):
         self.broker_time = self.stamp()
-        return super().execute(frame)
+        if self.query(frame["command_id"]):
+            return super().execute(frame)
+        payload = frame["payload"]
+        book = self.snapshot()
+        order = next((o for o in book["orders"] if o["ticket"] == payload.get("ticket")), None)
+        symbol = order["symbol"] if order else payload["symbol"]
+        contract = next(i for i in book["instruments"] if i["symbol"] == symbol)
+        check_order_grid(payload, contract)
+        if not scheduled_open(instant(self.market.at), Calendar.NY17, gold=symbol == "XAUUSD"):
+            raise ValueError("Market closed")
+        if payload["action"] == "open" and Decimal(payload.get("sl", "0")) <= 0:
+            raise ValueError("Missing stop")
+        receipt = super().execute(frame)
+        if payload["action"] == "close":
+            snap = self.snapshot()
+            closed = snap["history"][-1]
+            q = snap["quotes"][symbol]
+            buy = order["order_type"] == "buy"
+            price = Decimal(q["bid" if buy else "ask"])
+            rate = Decimal(contract["tick_value"]) / Decimal(contract["tick_size"])
+            profit = (
+                (1 if buy else -1)
+                * (price - Decimal(order["open_price"]))
+                * rate
+                * Decimal(closed["lots"])
+            )
+            closed.update(close_price=str(price), close_time=self.stamp(), profit=str(profit))
+            receipt["evidence"]["order"] = closed
+            for key in ("balance", "closed_net"):
+                snap[key] = str(Decimal(snap[key]) + profit)
+            with self.db:
+                self.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+                self.db.execute(
+                    "UPDATE facts SET body=? WHERE key=?",
+                    (
+                        canonical(dict(hash=frame["intent_hash"], receipt=receipt)),
+                        frame["command_id"],
+                    ),
+                )
+            self.match(symbol, Decimal(q["bid"]), Decimal(q["ask"]))
+        return receipt
 
     def now_ms(self):
         return self.market.at

@@ -1,5 +1,6 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
-import { clearTradingReadFailure, logTradingReadFailure, trading, type Plan, type TradingSession } from "./trading";
+import { clearTradingReadFailure, logTradingReadFailure, type Plan, type TradingSession } from "./trading";
 
 const pages = ["main", "timeline", "positions", "versions", "rules", "rule", "event", "edit", "join", "transfer", "review", "manage", "release"] as const;
 export type PlanPage = typeof pages[number];
@@ -25,6 +26,7 @@ export function planCacheKey(accountId: string, planId: string) {
 }
 
 export function usePlanRead(session: TradingSession, route: PlanRoute | undefined, online: boolean, refresh: number) {
+  const { trading, now: businessNow, revision } = useTradingEnvironment();
   const accountId = route?.accountId;
   const planId = route?.planId;
   const key = accountId && planId ? planCacheKey(accountId, planId) : undefined;
@@ -48,7 +50,7 @@ export function usePlanRead(session: TradingSession, route: PlanRoute | undefine
         const prior = session.planDetails.get(key!);
         if (!prior || prior.version < plan.version || (prior.version===plan.version &&
           (prior.workflow?.as_of ?? 0) <= (plan.workflow?.as_of ?? 0))) session.planDetails.set(key!, plan);
-        setLastRead({ key: key!, at: Date.now() });
+        setLastRead({ key: key!, at: businessNow() });
         setFailure(undefined);
         clearTradingReadFailure("plan detail");
       } catch (error) {
@@ -75,11 +77,11 @@ export function usePlanRead(session: TradingSession, route: PlanRoute | undefine
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
-  }, [accountId, planId, key, online, refresh, retry, session]);
+  }, [revision,accountId, planId, key, online, refresh, retry, session]);
   const problem = failure?.key === key ? failure : undefined;
   return {
     plan: key && !problem?.accessDenied ? session.planDetails.get(key) : undefined,
-    fresh: online && !problem && lastRead?.key === key && Date.now() - (lastRead?.at ?? 0) < 25_000,
+    fresh: online && !problem && lastRead?.key === key && businessNow() - (lastRead?.at ?? 0) < 25_000,
     problem,
     retry: () => setRetry(value => value + 1),
   };

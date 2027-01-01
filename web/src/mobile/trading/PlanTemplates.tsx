@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { LayoutTemplate } from "lucide-react";
 import { EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
 import { TemplateChoices, TemplateEditor } from "./TemplateLibrary";
@@ -8,12 +9,13 @@ import { errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
 import { Button } from "../components/ui/button";
 import type { Rule } from "./PositionRules";
-import { trading, type Plan, type Recipe } from "./trading";
+import { type Plan, type Recipe } from "./trading";
 
 type Props = {accountId:string; disabled:boolean; plan?:Plan; marketSide?:string;
   targets?:{value:string;label:string}[];
   apply?(item:Recipe,rules:Rule[],scale?:ScaleIn,binding?:RecipeBinding):void};
 export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,targets}:Props) {
+  const { trading } = useTradingEnvironment();
   const [items,setItems] = useState<Recipe[]>();
   const [cursor,setCursor] = useState<number|null>(null);
   const [busy,setBusy] = useState(false);

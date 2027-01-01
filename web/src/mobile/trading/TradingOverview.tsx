@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
 import { readSnapshot } from "../cache";
 import { Info } from "lucide-react";
@@ -8,7 +9,7 @@ import { displayTime } from "../displayTime";
 import EquityChart from "./EquityChart";
 import MonthlyPnl, {type MonthlySelection} from "./MonthlyPnl";
 import { money } from "./format";
-import { equityReadingKeys, trading, type EquityReading, type TradingSession, type Account } from "./trading";
+import { equityReadingKeys, type EquityReading, type TradingSession, type Account } from "./trading";
 import { planPresentation } from "./planPresentation";
 import { plansForTicket } from "./trading";
 import { Button } from "../components/ui/button";
@@ -34,6 +35,7 @@ export default function TradingOverview({ session, account, online, stale, unava
   session: TradingSession; account: Account; online: boolean; stale: boolean; unavailable: boolean; active: boolean; refresh: number; changed(): void; selectMonth(value:MonthlySelection):void;
   openPlans(): void; openOrders(group: "position" | "pending"): void; openAttention(): void; openHistory(): void; verifiedRead: boolean;
 }) {
+  const { trading } = useTradingEnvironment();
   const [details, setDetails] = useState(false);
   const [confirm, setConfirm] = useState<{ at: number; key: string }>();
   const [reference, setReference] = useState<{ year: number | null; previous: number | null; key: string }>();

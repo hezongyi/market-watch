@@ -251,7 +251,7 @@ async function readLayer(id: string, signal: AbortSignal) {
     account.page?.next_order_offset != null ||
     account.page?.orders_total != null
   )
-    account.snapshot.orders = await readOrderPages(account, signal);
+    account.snapshot.orders = await readOrderPages(account, signal,trading);
   return account;
 }
 export function useChartTrading(

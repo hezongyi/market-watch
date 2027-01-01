@@ -1,6 +1,7 @@
+import { useTradingEnvironment } from "./environment";
 import {ReplayChart} from "./OrderChart";
 import {createContext, useEffect, useState} from "react";
-import {api, errorMessage} from "../../api";
+import {errorMessage} from "../../api";
 import MobileSheet from "../MobileSheet";
 import {ArchiveFacts, type ArchivedTrade} from "./ArchivePanel";
 import type {LinkedOrder} from "./PlanHistoryPanel";
@@ -10,6 +11,7 @@ export const ShowLinkedOrder = createContext<(order:LinkedOrder)=>void>(()=>{});
 type Props={accountId:string; order?:LinkedOrder; online:boolean; close():void; openChart(trade:ArchivedTrade):void};
 
 export default function LinkedOrderSheet({accountId,order,online,close,openChart}:Props){
+  const { api } = useTradingEnvironment();
   const [detail,setDetail]=useState<ArchivedTrade>();
   const [error,setError]=useState("");
   useEffect(()=>{

@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import {ReplayChart} from "./OrderChart";
 import { TradingCard } from "./EntryRows";
 import type {MonthlySelection} from "./MonthlyPnl";
@@ -5,7 +6,7 @@ import {Fragment, useCallback, useEffect, useRef, useState, type RefObject} from
 import {LoaderCircle, X} from "lucide-react";
 import {Button} from "../components/ui/button";
 import MobileSheet from "../MobileSheet";
-import {api, errorMessage} from "../../api";
+import {errorMessage} from "../../api";
 import {brokerDay, decimalPlaces, displayDecimal, money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
 import { Profit } from "./TradingOrderList";
@@ -109,6 +110,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   monthly?:MonthlySelection; clearMonth():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
   surface:RefObject<HTMLDivElement|null>; openChart(t:ArchivedTrade):void; openPlan(id:string):void;
 }) {
+  const { api } = useTradingEnvironment();
   const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters);
   query.set("account_id", account.archive_account_ids?.[0] ?? account.id);
   account.archive_account_ids?.forEach(id=>query.append("account_ids",id));

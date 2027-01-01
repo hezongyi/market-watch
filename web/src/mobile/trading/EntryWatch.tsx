@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { displayLocalTime, displayTime } from "../displayTime";
@@ -23,6 +24,7 @@ type Props = {
 };
 
 export default function EntryWatch({account, plan, step, live, pending, header, ticketSummary, summary}: Props) {
+  const { now: businessNow } = useTradingEnvironment();
   const [expanded, setExpanded] = useState("");
   const spec = plan.approved_spec!;
   const order = step.intent;
@@ -61,7 +63,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const broker = rolling ? plan.watch?.broker : undefined;
   const target = rolling ? plan.watch?.target : undefined;
   const hasTicket = rolling && !!plan.watch?.ticket;
-  const entry = Number(target?.price ?? frozen?.threshold ?? entryPreview(inputs,bars).entry);
+  const entry = Number(target?.price ?? frozen?.threshold ?? entryPreview(inputs,bars,businessNow()).entry);
   const sizing = entry>0 && Number.isFinite(entry) ? {
     price:entry.toFixed(10), rule_version:order.rule_version, market:inputs.onClose, dynamic:inputs.budget,
     lots:inputs.lots, max_loss_usd:inputs.loss, max_account_risk_usd:inputs.risk,
@@ -78,11 +80,11 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const sample = useStopPrice(account.id,symbol,side,live && !frozen && !loadingEntry ? step.stop_source?.revision_id ?? (rolling?signal?.revision_id:undefined) : undefined,
     step.initial_stop_v1,sizing,rolling?signal:undefined,rolling?order.sl:undefined);
   const root: typeof sample = frozen ? evidence?.frozen_stop ?? frozen.stop_evidence : sample;
-  const preview = entryPreview({...inputs,sl:step.initial_stop_v1 ? root?.sl ?? "" : inputs.sl},bars);
+  const preview = entryPreview({...inputs,sl:step.initial_stop_v1 ? root?.sl ?? "" : inputs.sl},bars,businessNow());
   const px = (value?:number|string)=>Number(value)>0 ? Number(value).toFixed(preview.digits) : "—";
   const quote = preview.quote;
   const ask = side==="buy" && !market && (!capture || spec.entry_policy?.mode==="touch_v1");
-  const currentPrice = live && fresh(quote,Date.now()) ? Number(ask ? quote?.ask : quote?.bid) : NaN;
+  const currentPrice = live && fresh(quote,businessNow()) ? Number(ask ? quote?.ask : quote?.bid) : NaN;
   const actual=plan.workflow?.watch_orders?.filter(o=>o.status==="pending")??[];
   const price=actual.length===1&&plan.workflow?.watch_reliable?Number(actual[0].open_price):NaN;
   const directionSign=(ask?1:-1)*(order.order_type?.endsWith("_limit")?-1:1);
@@ -90,7 +92,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const wf=plan.workflow;
   const unknown=wf?.in_flight?.length||wf?.phase==="unknown"||Number(wf?.touch_progress?.unknown)>0;
   const rejected=wf?.phase==="rejected"||Number(wf?.touch_progress?.rejected)>0;
-  const checked=live&&wf?.watch_reliable&&wf.watch_verified_at&&Date.now()-wf.watch_verified_at<15000;
+  const checked=live&&wf?.watch_reliable&&wf.watch_verified_at&&businessNow()-wf.watch_verified_at<15000;
   const crossed=actual.some(o=>directionSign*(Number(o.open_price)-currentPrice)<=0);
   const reason=wf?.interruption||evidence?.input_waiting||wf?.reason_code;
   const explanation=unknown?"有指令待确认，请先查原指令和券商票据，勿重复提交。":
@@ -176,7 +178,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         {points.map((p,i)=><p key={i}>锚点 {i+1} · {displayTime(p.start,true)} · {px(p.price)}</p>)}
         <p>最近投影 {px(wf?.touch_update?.target?.price)} · {wf?.touch_update?.evaluated_at?displayTime(wf.touch_update.evaluated_at,true):"评估时段待核实"}</p>
         <p>{checked?"实挂":"上次快照"} · {actual.map(o=>"#"+o.ticket+" "+px(o.open_price)).join("、")||"无已确认票据"}</p>
-        <p>当前 Bid {px(live&&fresh(quote,Date.now())?quote?.bid:undefined)} · Ask {px(live&&fresh(quote,Date.now())?quote?.ask:undefined)}</p>
+        <p>当前 Bid {px(live&&fresh(quote,businessNow())?quote?.bid:undefined)} · Ask {px(live&&fresh(quote,businessNow())?quote?.ask:undefined)}</p>
       </details>}
       <details className="watch-checks">
         <summary><span>{live?"值守检查":"上次记录"}</span>

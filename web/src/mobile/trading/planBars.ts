@@ -1,44 +1,8 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
-import { api } from "../../api";
+export {readBars,readBarsWith} from "./barsReader";
 import type { CaptureSource } from "./trading";
 import type { PlanBar as Bar } from "./PlanCandleChart";
-
-// Display confirmed observations even when individual M1 samples are missing.
-// Execution coverage is checked separately by OMS. Never manufacture missing candles.
-export async function readBars(
-  candle: CaptureSource & { timeframe: string },
-  before: number,
-  signal: AbortSignal,
-  count = 512,
-) {
-  const query = new URLSearchParams({
-    timeframe: candle.timeframe,
-    revision_id: candle.revision_id,
-    count: String(count),
-    before: String(before),
-  });
-  const page = await api<{
-    bars: Bar[];
-    composite_id?: string;
-    revision_id?: string;
-    timeframe?: string;
-  }>(
-    `/market-data/composites/${encodeURIComponent(candle.composite_id)}/chart?${query}`,
-    undefined,
-    signal,
-  );
-  if (
-    (page.timeframe && page.timeframe !== candle.timeframe) ||
-    (page.composite_id && page.composite_id !== candle.composite_id) ||
-    (page.revision_id && page.revision_id !== candle.revision_id)
-  ) {
-    throw Error("行情版本已变化，请重新读取");
-  }
-  return page.bars.filter(
-    (row) =>
-      row.source_confirmed && row.time_closed !== false && row.end <= before && row.start < row.end,
-  );
-}
 
 export function useEntryBars(
   source: CaptureSource | undefined,
@@ -47,6 +11,7 @@ export function useEntryBars(
   enabled = true,
   { keepPreview = false } = {},
 ) {
+  const { readBars, now: businessNow, revision: clockRevision } = useTradingEnvironment();
   const [page, setPage] = useState<{
     key: string;
     bars: Bar[];
@@ -79,7 +44,7 @@ export function useEntryBars(
       let bars: Bar[] = [];
       let failed = false;
       try {
-        let before = Date.now();
+        let before = businessNow();
         while (!controller.signal.aborted) {
           const part = await readBars(
             {
@@ -110,7 +75,7 @@ export function useEntryBars(
         previous: keepPreview && failed && old?.key === key ? (old.previous ?? old.bars) : undefined,
       }));
       const last = bars.at(-1);
-      const delay = last ? last.end + (last.end - last.start) - Date.now() + 3000 : 0;
+      const delay = last ? last.end + (last.end - last.start) - businessNow() + 3000 : 0;
       timer = window.setTimeout(load, Math.min(3600000, delay > 0 ? Math.max(delay, 3000) : 60000));
     }
     function resume() {
@@ -133,7 +98,7 @@ export function useEntryBars(
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [enabled, keepPreview, id, revision, calendar, timeframe, first, key, attempt]);
+  }, [clockRevision, enabled, keepPreview, id, revision, calendar, timeframe, first, key, attempt]);
   return {
     bars: enabled && page?.key === key ? page.bars : undefined,
     previous: enabled && page?.key === key ? page.previous : undefined,

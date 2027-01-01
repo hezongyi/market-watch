@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { TradingCard } from "./EntryRows";
 import { AccountIdentity } from "./AccountIdentity";
 import { confirmInitial } from "./trading";
@@ -16,12 +17,13 @@ import { displayDecimal, price as formatPrice } from "./format";
 import PositionRules, { exitSteps, type Rule } from "./PositionRules";
 import MobileSelect from "../MobileSelect";
 import { PlanSummary } from "./TradingPlanSheet";
-import { accountMode, actions, orderTypes, phases, trading, type Account, type Intent, type Order, type Plan } from "./trading";
+import { accountMode, actions, orderTypes, phases, type Account, type Intent, type Order, type Plan } from "./trading";
 
 export default function TradingOrderSheet({ account, order, manage, action = "open", initialType, online, executable, changed, stateChanged }: {
   account: Account; order?: Order; manage?: boolean; action?: Intent["action"]; initialType?: string; online: boolean; executable: boolean; changed(): void;
   stateChanged(dirty: boolean, busy: boolean): void;
 }) {
+  const { trading, now: businessNow } = useTradingEnvironment();
   const instruments = (account.snapshot.instruments || []).filter(i => ["EURUSD", "XAUUSD", "USDCAD", "BTCUSD"].includes(i.symbol));
   const [symbol, setSymbol] = useState(order?.symbol || instruments[0]?.symbol || "");
   const [stage, setStage] = useState<"order" | "risk">(action === "cancel" ? "risk" : "order");
@@ -81,7 +83,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
       const timed = capture || manage || market;
       const exits = timed ? exitSteps(rules, { symbol, rule_version: instrument.version, max_loss_usd: loss,
         max_spread: spread, max_deviation: deviation }, manage ? "holding" : "entry") : [];
-      const now = Date.now(), deadline = now + Number(hours) * 3600000, until = now + Number(days) * 86400000;
+      const now = businessNow(), deadline = now + Number(hours) * 3600000, until = now + Number(days) * 86400000;
       if ((exits.length || scale) && (!Number.isInteger(Number(days)) || Number(days) < 1 || (capture && until < deadline)))
         throw new Error("管理天数须为正整数，并覆盖入场期限");
       if(market && (exits.length||scale||recipe)){
@@ -105,7 +107,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
             intent: { action, symbol, rule_version: instrument.version, max_spread: spread, max_deviation: deviation,
               max_loss_usd: loss, order_type: "sell_stop", lots, sizing: "risk_budget_usd_v1", entry_policy: "candle_capture_v1" } }, ...exits] }
       } : { account_id: account.id, expected_version: 0, idempotency_key: keys.current.save,
-        spec: { title: `${actions[action]} ${symbol}`, expires_at: Date.now() + Number(minutes) * 60_000,
+        spec: { title: `${actions[action]} ${symbol}`, expires_at: businessNow() + Number(minutes) * 60_000,
           max_account_risk_usd: risk, steps: [{ id: "manual", intent }] } };
     }
     const saved = await trading.save(request.current); setPlan(saved); changed();
@@ -219,7 +221,7 @@ export default function TradingOrderSheet({ account, order, manage, action = "op
       <p className="more-description">{executable ? `确认后提交版本 ${plan.version}。受理后请查看券商结果。` : "草稿已保存，当前账户尚不能执行。可稍后从计划页审阅。"}</p>
       {!result && executable && <Button disabled={busy || !online || needsCheck} onClick={() => void perform(async () => {
         if(plan.spec.schema_version===2){
-          const applied=await confirmInitial(account.id,plan,keys.current.approve,initialReviews.current)
+          const applied=await confirmInitial(account.id,plan,keys.current.approve,initialReviews.current,trading)
             .finally(()=>{submitAttempted.current=!!Object.keys(initialReviews.current).length;});
           const entry=applied.commands.find(c=>c.step_id==="entry");
           setResult("入场已受理 · "+(entry?.id??"请到计划页核对回执"));

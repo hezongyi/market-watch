@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import {
   ChartHelp,
   FrameBar,
@@ -24,7 +25,6 @@ import { MobileFullPage, useOverlayActive } from "../WatchOverlays";
 import { displayLocalTime, displayOffset } from "../displayTime";
 import type { CaptureSource, ExitLinePoint } from "./trading";
 import PlanCandleChart, { type PlanBar } from "./PlanCandleChart";
-import { readBars } from "./planBars";
 import { displayDecimal } from "./format";
 import { decimalPlaces } from "./directOpenSizing";
 import {
@@ -152,6 +152,7 @@ const fields = [
   ["close", "收"],
 ] as const;
 function ChartBody(p: Props) {
+  const { readBars, now: businessNow } = useTradingEnvironment();
   const active = useOverlayActive();
   const [history, setHistory] = useState<PlanBar[]>([]);
   const [loaded, setLoaded] = useState(p.bars);
@@ -259,7 +260,7 @@ function ChartBody(p: Props) {
     async function update() {
       if (abort.signal.aborted || document.hidden || !navigator.onLine) return;
       try {
-        const now = Date.now();
+        const now = businessNow();
         const tail = await readBars(source, now, abort.signal, 8);
         if (abort.signal.aborted) return;
         const rows =
@@ -283,14 +284,14 @@ function ChartBody(p: Props) {
     // The composite response alone decides whether a candle has actually closed.
     const span = frame === "MN" ? 28 * 1440 : intervals[frame];
     const lead = ["D1", "W1", "MN"].includes(frame) ? 60 : 0;
-    const delay = last.end + (span - lead) * 60000 - Date.now() + 3000;
+    const delay = last.end + (span - lead) * 60000 - businessNow() + 3000;
     const retry = lastRetry.current !== retryTail;
     lastRetry.current = retryTail;
     // Monthly spans can exceed the maximum browser timer. Wake locally only
     // until the estimated boundary, without polling the network in between.
-    const due = Date.now() + (retry ? 0 : delay <= 0 ? 60000 : delay);
+    const due = businessNow() + (retry ? 0 : delay <= 0 ? 60000 : delay);
     function schedule() {
-      const left = due - Date.now();
+      const left = due - businessNow();
       timer = left > 86400000
         ? window.setTimeout(schedule, 86400000)
         : window.setTimeout(update, Math.max(0, left));
@@ -384,11 +385,11 @@ function ChartBody(p: Props) {
     setWaiting("正在读取 " + frame);
     try {
       const source = { ...p.source, timeframe: frame };
-      let page = frame === p.frame ? p.bars : await readBars(source, Date.now(), abort.signal);
+      let page = frame === p.frame ? p.bars : await readBars(source, businessNow(), abort.signal);
       if (abort.signal.aborted) return;
       const historical = when != null && (!page.length || when < page[0].start);
       if (historical && when != null) {
-        const before = Math.min(Date.now(), when + 22 * intervals[frame] * 60000);
+        const before = Math.min(businessNow(), when + 22 * intervals[frame] * 60000);
         page = await readBars(source, before, abort.signal);
         // Sparse sessions can have no subsequent 22 bars. Read up to the target close, never bridge a gap.
         if (!abort.signal.aborted && !page.length && stop?.end && stop.end < before)

@@ -1,5 +1,6 @@
+import {useTradingEnvironment} from "./environment";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { readBars, useEntryBars } from "./planBars";
+import { useEntryBars } from "./planBars";
 import { errorMessage } from "../../api";
 import { ChevronLeft, ChevronRight, ChevronsRight } from "lucide-react";
 import { displayLocalTime, displayOffset } from "../displayTime";
@@ -63,6 +64,7 @@ function BoundPicker(props: Props) {
 
 function PickerSession({ symbol, side, candle, value, close, apply, view, fallback, initial, fresh }:
   Props & {fresh:boolean;initial:Bar[]; view:"light"|"full"|"simple"; fallback():void}) {
+  const { readBars }=useTradingEnvironment();
   const [bars, setBars] = useState(initial);
   const olderRequest=useRef<AbortController|null>(null);
   useEffect(()=>()=>olderRequest.current?.abort(),[]);

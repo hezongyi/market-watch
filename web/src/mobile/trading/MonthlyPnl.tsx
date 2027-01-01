@@ -1,6 +1,6 @@
+import { useTradingEnvironment } from "./environment";
 import {useEffect, useState} from "react";
 import {Info} from "lucide-react";
-import {api} from "../../api";
 import MobileSheet from "../MobileSheet";
 import MobileSelect from "../MobileSelect";
 import {clearTradingReadFailure, logTradingReadFailure} from "./trading";
@@ -20,6 +20,7 @@ const signed=(value:string)=>{const n=pnlUnits(value);return (n!=null&&n>0n?"+":
 export default function MonthlyPnl({accountId, accountIds, archived=false, currency, active, refresh, hour, select}:{
   accountId:string; accountIds?:string[]; archived?:boolean; currency:string; active:boolean; refresh:number; hour:number; select(value:MonthlySelection):void;
 }) {
+  const { api, now: businessNow } = useTradingEnvironment();
   const [year,setYear]=useState<number|undefined>(()=>savedYear(accountIds ? "archive-all" : accountId));
   const [mode,setMode]=useState<"equity"|"realized">(archived ? "realized" : "equity"), [showInfo,setShowInfo]=useState(false);
   const [,redraw]=useState(0);
@@ -52,7 +53,7 @@ export default function MonthlyPnl({accountId, accountIds, archived=false, curre
     const rank=magnitudes.indexOf(Math.abs(value))+1;
     return Math.min(3,Math.ceil(rank*3/magnitudes.length));
   };
-  const current=new Date(result?.as_of??Date.now());
+  const current=new Date(result?.as_of??businessNow());
   const displayYear=result?.year??year??current.getUTCFullYear();
   const availableYears=[...new Set(result?.years??[])].sort((a,b)=>a-b);
   const latestAsOf=mode==="equity"?Math.max(...valid.map(m=>m.as_of??0),0):0;

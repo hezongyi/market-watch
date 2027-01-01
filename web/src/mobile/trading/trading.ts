@@ -257,6 +257,7 @@ export class TradingSession {
   private readonly starting=new Map<string,StartRequest>();
 
   async approveAndStart(account_id:string,p:Plan,approval:Activation){
+    const api=this.transport, trading=this.client;
     const name="oms-start/"+JSON.stringify([account_id,p.id,p.version,p.digest]);
     const prior=this.starting.get(name) ?? (this.profile
       ? (await readSnapshot<StartRequest>(this.profile,name))?.value : undefined);
@@ -286,7 +287,7 @@ export class TradingSession {
       throw new Error("启动结果待核对，请再次点击以核对原请求");
     }
   }
-  constructor(readonly profile?: Profile) {}
+  constructor(readonly profile?: Profile, readonly transport=api, readonly client=trading) {}
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
   readonly planDetails = new Map<string, Plan>();
@@ -350,7 +351,7 @@ export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: strin
 
 // Store only the retry key. A changed review or control sequence is a different intent.
 type PlanRequest={account_id:string;plan_id?:string;idempotency_key:string;[key:string]:unknown};
-async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
+async function submitPlan<T=Plan>(path:string, body:PlanRequest):Promise<T>{
   const profile=await lastProfile(window.location.origin);
   if(!profile)throw Error("请先核对登录状态");
   // Relative terms belong to the intent. Client-generated deadline placeholders
@@ -404,7 +405,8 @@ async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
   return navigator.locks ? navigator.locks.request(name,send) : send();
 }
 
-export const trading = {
+export function createTrading(api: typeof import("../../api").api,planWrite:typeof submitPlan) {
+ return {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal, accountIds?: string[]) => {
     const query = new URLSearchParams({ account_id: accountIds?.[0] ?? accountId, period, year: String(year), granularity: "day" });
     accountIds?.forEach(id => query.append("account_ids", id));
@@ -471,6 +473,8 @@ export const trading = {
       `/trading/plans?account_id=${encodeURIComponent(account_id)}&plan_offset=${offset}`, undefined, signal),
   events: (account_id: string, signal?: AbortSignal, before?: string) => api<{ items: TradingEvent[]; next_cursor: string | null }>(`/trading/events?account_id=${encodeURIComponent(account_id)}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, signal),
 };
+}
+export const trading = createTrading(api,submitPlan);
 
 export type ReleaseReview = {
   version:number; digest:string; review_digest:string;
@@ -498,15 +502,15 @@ export type AmendmentReview = {
 };
 
 // Keep the exact reviewed payload for retries after a lost approval response.
-export async function confirmInitial(accountId:string, plan:Plan, key:string, reviews:Record<string,string>) {
+export async function confirmInitial(accountId:string, plan:Plan, key:string, reviews:Record<string,string>,client=trading) {
   const id=JSON.stringify([accountId,plan.id,plan.version,plan.digest,key]);
   if(!reviews[id]){
-    const review=await trading.review(accountId,plan.id);
+    const review=await client.review(accountId,plan.id);
     const entry=plan.spec.steps[0];
     if(review.issues.length || !review.review_digest || review.digest!==plan.digest ||
        entry?.module!=="entry" || review.immediate.length!==1 || review.immediate[0]!==entry.id)
       throw new Error(review.issues.join("、")||"计划已更新，请重新审阅入场");
     reviews[id]=review.review_digest;
   }
-  return trading.apply(accountId,plan,reviews[id],key,true);
+  return client.apply(accountId,plan,reviews[id],key,true);
 }

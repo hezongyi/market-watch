@@ -1,9 +1,10 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Check, ChevronDown, Info } from "lucide-react";
 import MobileSheet from "../MobileSheet";
 import { logTradingReadFailure, clearTradingReadFailure } from "./trading";
 import { displayTime } from "../displayTime";
-import { trading, type EquityDay, type EquityHistory, type EquityPeriod, type TradingSession } from "./trading";
+import { type EquityDay, type EquityHistory, type EquityPeriod, type TradingSession } from "./trading";
 
 const DAY = 86_400_000;
 const shortDay = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", timeZone: "UTC" });
@@ -139,6 +140,7 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
 export default function EquityChart({ session, accountId, accountIds, currency, active, year, hour, complete, refresh, stale=false, archived=false }: {
   archived?:boolean; stale?:boolean; session: TradingSession; accountId: string; accountIds?: string[]; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
+  const { trading } = useTradingEnvironment();
   const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
   const [legendOpen, setLegendOpen] = useState(false);
   const [yearsOpen, setYearsOpen] = useState(false);

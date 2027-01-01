@@ -1,10 +1,10 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
 import { ChartCandlestick } from "lucide-react";
-import { api } from "../../api";
 import { Button } from "../components/ui/button";
 import { useOverlayActive } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
-import { readBars, useEntryBars } from "./planBars";
+import { useEntryBars } from "./planBars";
 import type { PlanBar } from "./PlanCandleChart";
 import type { ArchivedTrade } from "./ArchivePanel";
 import type { Account, Order, CaptureSource } from "./trading";
@@ -27,6 +27,7 @@ type Props = {
   disabled?: boolean;
 };
 function OpenChart({ p, close }: { p: Props; close: () => void }) {
+  const { readBars, api, now: businessNow } = useTradingEnvironment();
   const [data, setData] = useState<{
     bars: PlanBar[];
     source: CaptureSource;
@@ -66,7 +67,7 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
         };
       } else throw Error();
       const frame = { ...source, timeframe: "H4" };
-      const before = chart?.close_ms ? Math.min(Date.now(), chart.close_ms + 4 * 3600000 * 6) : Date.now();
+      const before = chart?.close_ms ? Math.min(businessNow(), chart.close_ms + 4 * 3600000 * 6) : businessNow();
       let bars = await readBars(frame, before, signal);
       while (chart?.open_ms && bars.length && bars[0].start > chart.open_ms && !signal.aborted) {
         const older = await readBars(frame, bars[0].start, signal);
@@ -269,6 +270,7 @@ export function ReplayChart({
   online: boolean;
   openChart(t: ArchivedTrade): void;
 }) {
+  const { api } = useTradingEnvironment();
   const [source, setSource] = useState("");
   const [zone, setZone] = useState("");
   const [choice, setChoice] = useState<ArchivedTrade>();

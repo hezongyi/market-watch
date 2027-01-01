@@ -1,4 +1,4 @@
-import {api} from "../../api";
+import { useTradingEnvironment } from "./environment";
 import type {PlanHistory} from "./PlanHistoryPanel";
 import {money, price} from "./format";
 import { WatchCard } from "./WatchCard";
@@ -46,9 +46,10 @@ export default function TradingPlanList({
   countReady?: boolean;
   open(plan: Plan): void;
 }) {
+  const { api, now:businessNow } = useTradingEnvironment();
   const [filter,setFilter]=useState("");
   const rows = plans.map((plan) => {
-    const view = planPresentation(plan);
+    const view = planPresentation(plan,businessNow());
     return {
       plan,
       ...view,
@@ -112,7 +113,7 @@ export default function TradingPlanList({
       const validRecord=record && !record.voided && record.orders?.every(o=>o.account_id===account?.id) ? record : undefined;
       const net=validRecord?.net_complete ? validRecord.net : null;
       const dated=account?.watch_v1 && (group==="watch"||group==="ended");
-      const revision = versionNote(p);
+      const revision = versionNote(p,businessNow());
       const progress=p.entry_progress??p.workflow?.touch_progress;
       return (
         <Button variant="ghost" key={p.id} className="trading-plan-row" data-watch-row={dated} onClick={() => open(p)}>
