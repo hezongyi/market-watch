@@ -336,7 +336,7 @@ def test_snapshot_refresh_requires_same_management_and_ticket_state():
     from sqlalchemy.orm import Session
 
     engine = create_engine("sqlite://")
-    for table in (m.Plan, m.PlanControl, m.Assignment, m.Command):
+    for table in (m.Plan, m.Revision, m.PlanControl, m.Assignment, m.Command):
         table.__table__.create(engine)
     order = dict(
         ticket="one",
@@ -360,6 +360,18 @@ def test_snapshot_refresh_requires_same_management_and_ticket_state():
         db.add(m.Plan(id="plan", account_id=acct.id, state="active", version=2, approved_version=1))
         control = m.PlanControl(account_id=acct.id, plan_id="plan", sequence=1, facts={})
         db.add(control)
+        db.add(
+            m.Revision(
+                account_id=acct.id,
+                plan_id="plan",
+                version=1,
+                digest="test",
+                spec={"steps": [{"intent": {"symbol": "USDCAD"}}]},
+            )
+        )
+        acct.snapshot["instruments"] = [
+            dict(symbol=k, margin_per_lot="5") for k in ("BTCUSD", "EURUSD", "USDCAD")
+        ]
         exact = Stamp(**stamp(acct))
         guarded = Stamp(**stamp(acct), guard=validation_guard(db, acct))
         acct.sequence += 1
@@ -367,6 +379,10 @@ def test_snapshot_refresh_requires_same_management_and_ticket_state():
         order["profit"] = "1"
         assert not compatible(db, acct, exact)
         assert compatible(db, acct, guarded)
+        for contract in acct.snapshot["instruments"]:
+            contract["margin_per_lot"] = "6"
+            assert compatible(db, acct, guarded) == (contract["symbol"] == "BTCUSD")
+            contract["margin_per_lot"] = "5"
         for key in ("ticket", "lots", "sl", "tp", "status"):
             prior = order[key]
             order[key] = "changed"
