@@ -707,6 +707,7 @@
 .mobile-trading .watch-timeline time { font-size:0.85em; opacity:.75; }
 .mobile-trading .trading-detail-actions:has(> :nth-child(3)) { grid-template-columns:repeat(3,minmax(0,1fr)); }
 
+.plan-amend .amend-modules input { scroll-margin-block: 5rem; }
 .plan-amend p { color: var(--muted); margin: 4px 0; font-size: .92em; }
 .amend-modules .plan-rule-glyph { display:grid; place-items:center; }
 .amend-modules .plan-editor-module-body label:last-child { margin-bottom:0; }

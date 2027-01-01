@@ -125,10 +125,17 @@ def test_preview_includes_each_minimum_fee(monkeypatch):
     assert Decimal(preview()["budget"]["worst_risk"]) == Decimal("15.56")
 
 
-@pytest.mark.parametrize("frame", ["H1", "H4", "D1"])
 @pytest.mark.parametrize("buy", [True, False])
-@pytest.mark.parametrize("be,tp", [(False, False), (False, True), (True, False), (True, True)])
-def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, buy, be, tp):
+@pytest.mark.parametrize("frame,be,tp,amendment", [
+    *[(frame, be, tp, None) for frame in ("H1", "H4", "D1")
+      for be in (False, True) for tp in (False, True)],
+    ("H4", False, False, "pending"),
+    ("D1", False, True, "partial"),
+    ("D1", True, True, "partial"),
+    ("H1", False, False, "filled"),
+    ("H1", False, True, "filled"),
+])
+def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, buy, be, tp, amendment):
     from types import SimpleNamespace
 
     from alerts import runtime_health
@@ -214,7 +221,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
             assert sum(e.payload.get("reason") == reason for e in db.query(m.Event)) == 1
             assert service.watch_health(db, acct)["notifications"]
     verify_notice("touch_placed")
-    if frame == "H4" and not be and not tp:
+    if amendment == "pending":
         from copy import deepcopy
 
         with database.begin() as db:
@@ -262,7 +269,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         wf = workflow.read(db, service.account(db, account_id))[0]["workflow"]
         assert sorted(o["status"] for o in wf["watch_orders"]) == ["pending", "pending", "position"]
         assert db.query(m.Command).count() == 3
-    if frame == "D1" and not be and tp:
+    if amendment == "partial":
         from alerts.trading import bridge
         from test_trading_handoff import prepare
 
@@ -287,6 +294,13 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
                            steps=[dict(id="target_p0", module="protection", condition=dict(kind="immediate"),
                                        intent=dict(**common, action="modify", position_step="p0", tp=target))])
             approval = prepare(db, acct, amended, pid=request["plan_id"], version=1)
+            with monkeypatch.context() as disabled:
+                disabled.setattr(settings, "oms_watch_accounts", frozenset())
+                assert "RECONCILIATION_REQUIRED" in service.preview(db, acct, db.get(m.Plan, request["plan_id"]))["issues"]
+            with monkeypatch.context() as old_gateway:
+                old_gateway.setitem(acct.snapshot, "gateway_workflow", 13)
+                with pytest.raises(CapabilityError):
+                    service.apply_plan(db, acct, approval)
             result = service.apply_plan(db, acct, approval)
             assert result["approved_version"] == 1 and result["watch_scope"]["version"] == 2
             assert not result["workflow"]["candidate_version"]
@@ -304,13 +318,24 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
             assert db.query(m.Command).count() == 4
             assert db.query(m.Assignment).count() == 3
             view = workflow.read(db, service.account(db, account_id))[0]["workflow"]
-            assert view["phase"] == "fixed_stop", view
+            assert view["phase"] == ("managed" if be else "fixed_stop"), view
+            if be:
+                amended["positions"] = {f"p{i}": p.id for i, p in enumerate(db.query(m.Position))}
+                amended["steps"] = []
+                for alias in amended["positions"]:
+                    amended["steps"].append(dict(id="guard_"+alias, module="protection",
+                        condition=dict(kind="at_or_above" if buy else "at_or_below",
+                                       source="mt4_exit_v1", threshold="1.10400" if buy else "1.09600"),
+                        intent=dict(**common, action="modify", position_step=alias, sl_policy="entry_break_even_v1")))
+                approval = prepare(db, service.account(db, account_id), amended, pid=request["plan_id"], version=2)
+                applied = service.apply_plan(db, service.account(db, account_id), approval)
+                assert applied["approved_version"] == 3 and "watch_scope" not in applied
         return
     for index in (0, 2):
         fill(database, account_id, broker, index)
         tick(database, account_id)
     verify_notice("touch_filled")
-    if frame == "H1" and not be:
+    if amendment == "filled":
         from alerts.trading import bridge
 
         from adapters.mt4.agent.journal import canonical

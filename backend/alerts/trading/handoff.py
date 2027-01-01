@@ -132,6 +132,19 @@ def same_action(step, *, for_management_rules=False, positions=None):
     return revisions.signature(step.model_copy(update={"intent": intent, "after": None, "priority": 0}))
 
 
+def effective_rules(db, grant, revision):
+    spec = PlanSpec.model_validate(revision.spec)
+    if spec.touch:
+        from .entry_preparation import prepared
+        from .touch import expand
+        parent = db.get(m.Plan, grant.plan_id)
+        if parent.approved_version == grant.version:
+            prep = prepared(db, parent)
+            if prep and prep.value.get("watch_v1"):
+                return expand(db, parent, spec)
+    return spec
+
+
 def inherited_ids(db, plan, spec):
     """Map each approved rule to its actual holding even if aliases are renamed."""
     ids = {}
@@ -145,7 +158,7 @@ def inherited_ids(db, plan, spec):
     for grant, revision in rows:
         if revision.spec.get("schema_version") != 2:
             continue
-        for step in PlanSpec.model_validate(revision.spec).steps:
+        for step in effective_rules(db, grant, revision).steps:
             alias = step.trigger or step.intent.position_step
             if not alias:
                 continue
@@ -163,13 +176,7 @@ def inherited_ids(db, plan, spec):
 
 
 def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=False, carry=None):
-    spec = PlanSpec.model_validate(db.get(m.Revision, (grant.plan_id, grant.version)).spec)
-    if spec.touch:
-        from .touch import expand
-        from .watch_scope import current
-        parent = db.get(m.Plan, grant.plan_id)
-        if parent.approved_version == grant.version and current(db, parent):
-            spec = expand(db, parent, spec)
+    spec = effective_rules(db, grant, db.get(m.Revision, (grant.plan_id, grant.version)))
     states = {s.step_id:s.evidence for s in db.scalars(select(m.ConditionState).where(
         m.ConditionState.plan_id == grant.plan_id, m.ConditionState.version == grant.version))}
     settled = set(db.scalars(select(m.Command.step_id).where(m.Command.plan_id == grant.plan_id,
@@ -435,8 +442,10 @@ def review_batch(db, acct, plan, spec, at, result):
         from .watch_policy import enabled as watch_enabled
         from .watch_policy import protection_revision
         watch_edit = watch_enabled(acct) and protection_revision(db, acct, plan, spec, orders, selected, at, result)
-        if result.get("excluded_pending") and not watch_edit:
-            fail("WATCH_POLICY", "有余挂时仅可调整当前持仓保本和止盈")
+        if not watch_edit and plan.approved_version:
+            from .coordination import pending_risk
+            if db.get(m.Revision, (plan.id, plan.approved_version)).spec.get("entry_policy") and pending_risk(db, acct, plan):
+                fail("RECONCILIATION_REQUIRED", "原入场仍有余挂或未决指令")
         if watch_edit:
             result["watch_protection"] = True
             result["account_generation"] = acct.generation

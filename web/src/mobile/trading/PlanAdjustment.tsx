@@ -1,4 +1,4 @@
-import { watchAdjustment } from "./watchAdjustment";
+import { existingGuard, watchAdjustment } from "./watchAdjustment";
 import { RuleChoice } from "./RuleChoice";
 import { stopSummary } from "./StopFields";
 import { ReviewNotice } from "./ReviewNotice";
@@ -99,7 +99,9 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const watch = !!plan.watch_protection && !renewal;
-  const [guard, setGuard] = useState(watch ? (pending ? plan.spec : plan.watch_scope?.spec ?? plan.approved_spec)?.steps.find(s=>s.intent.sl_policy==="entry_break_even_v1")?.condition?.threshold??"" : "");
+  const draftLevels=watch && pending ? plan.spec.steps.filter(s=>s.intent.sl_policy==="entry_break_even_v1").map(s=>s.condition?.threshold) : [];
+  const [guard, setGuard] = useState(draftLevels.length===Object.keys(plan.spec.positions??{}).length &&
+    new Set(draftLevels).size===1 ? draftLevels[0]??"" : "");
   const [target,setTarget] = useState(watch && pending ? plan.spec.steps.find(s=>s.intent.action==="modify" && s.intent.tp)?.intent.tp??"" : "");
   const [exit, setExit] = useState("");
   const [share, setShare] = useState("50");
@@ -239,6 +241,10 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
     }
     finally { setBusy(false); busyChanged?.(false); }
   }
+  const priorLevel=(ticket:string)=>{
+    const id=plan.managed_positions?.find(p=>p.ticket===ticket)?.position_id;
+    return id && existingGuard(plan,id);
+  };
   const excluded = watch && plan.broker_review?.orders.filter(o=>o.status==="pending").map(o=>"#"+o.ticket).join("、");
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
@@ -267,7 +273,7 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
         {review.holdings ? Object.entries(review.holdings).map(([alias,h])=>
           <p key={alias}>#{h.ticket} · 余仓 {price(h.lots)} 手 · SL {price(h.sl)} · TP {price(h.tp)}{h.fill_guard && <small> · 继承 v{h.fill_guard.version} 成交柱一次保护{h.fill_guard.state.protection_retry?"（重新授权）":""}</small>}</p>)
           : <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p>}</ReviewNotice>}
-      {review && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
+      {review && !watch && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
       <ExitQueueReview queue={review?.exit_queue}/>
       {review && <section><strong>执行影响</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
@@ -283,19 +289,19 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
         {review.removed?.map(id => <div key={id}><dt>移除</dt><dd>{id}</dd></div>)}
         <div><dt>管理至</dt><dd>{draft.spec.management_end==="until_flat"?"全部平仓":displayTime(draft.spec.expires_at)}</dd></div>
       </dl></section>}
+      {review && watch && Object.entries(review.holdings??{}).map(([alias,h])=>
+        <p key={h.ticket}>#{h.ticket} · 保本触发价 {priorLevel(h.ticket) || "未设置"} → {draft.spec.steps.find(s=>s.intent.position_step===alias && s.intent.sl_policy==="entry_break_even_v1")?.condition?.threshold || "未设置"}</p>)}
       <details><summary>当前批准的规则</summary>{plan.approved_spec && summary(plan.approved_spec)}</details>
       <details open={!review}><summary>修改后完整规则</summary>{summary(draft.spec)}</details>
     </> : <>
       {watch ? <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
         <EntryGroup>{plan.broker_review?.orders.map(o=><EntryRow key={o.ticket} icon={LogIn}
-          title={o.symbol+" · #"+o.ticket} hint={price(o.lots)+" 手 · "+(o.status==="position"?"持仓":"余挂")+" · SL "+price(o.sl)+" · TP "+price(o.tp)}/>)}</EntryGroup>
+          title={o.symbol+" · #"+o.ticket} hint={price(o.lots)+" 手 · "+(o.status==="position"?"持仓":"余挂")+" · SL "+price(o.sl)+" · TP "+price(o.tp)+(o.status==="position" && priorLevel(o.ticket)?" · 保本 "+priorLevel(o.ticket):"")}/>)}</EntryGroup>
         <p>仅调整当前持仓，持续管理至全部平仓。已保本或更优的止损不会放宽。</p>
         <label>保本触发价<Input inputMode="decimal" value={guard} disabled={blocked}
-          placeholder="不设置保本" onChange={e=>setGuard(e.target.value)}/></label>
+          placeholder="留空保留各票原保本规则" onChange={e=>setGuard(e.target.value)}/></label>
         <label>固定止盈价<Input inputMode="decimal" value={target} disabled={blocked}
           placeholder="留空保留各票原止盈" onChange={e=>setTarget(e.target.value)}/></label>
-        {!guard && plan.approved_spec?.steps.some(s=>s.intent.sl_policy==="entry_break_even_v1") &&
-          <p role="alert">批准后会移除尚未触发的保本规则。</p>}
       </section> : renewal ? <section className="amend-modules plan-editor-modules" onChange={resetRequest}>
         <p>续管保留原规则及执行进度。到期后至重新批准前，OMS 不执行动态管理。请核对券商止损与止盈。</p>
         {canContinue && <RuleChoice checked={untilFlat} disabled={blocked} onChange={value => {

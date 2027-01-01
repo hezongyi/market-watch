@@ -33,3 +33,8 @@ assert.deepEqual(watchAdjustment(mixed,"","1.05800").positions,{p0:"p0"});
 assert.throws(()=>watchAdjustment({...mixed,managed_positions:plan.managed_positions},"","1.05800"));
 assert.throws(()=>watchAdjustment({...plan,approved_version:2},"1.06100",""));
 console.log("R6 watch protection scope passed");
+const withGuard={...plan,approved_spec:{...plan.approved_spec,entry_policy:{mode:'touch_v1'},steps:[
+  ...plan.approved_spec.steps,{intent:{sl_policy:'entry_break_even_v1'},condition:{threshold:'1.06100'}}]},
+  watch_scope:{version:2,spec:{positions:{p0:"p0"},steps:[]}}};
+const retained=watchAdjustment(withGuard,"","1.05800");
+assert.deepEqual(retained.steps.filter(s=>s.intent.sl_policy).map(s=>s.intent.position_step),["p1","p2"]);

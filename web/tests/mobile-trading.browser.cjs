@@ -865,6 +865,11 @@ const server = http.createServer(async (req, res) => {
    account.trend_pending={current:true,format:13,gtc:{admitted:true,required:12,missing:[]},symbols:{EURUSD:{gtc:{can_submit:true,rolling:true,kinds:['buy_stop','sell_stop']}}}};
    account.exit_sources={EURUSD:{composite_id:'test',revision_id:'R',mapping_id:'M',calendar:'ny17'}};
    account.watch_health={worker:at,notifications:'phone_topic_missing'};
+   for(const symbol of ['AUDUSD','NZDUSD','GBPUSD']){
+     account.snapshot.instruments.push({...account.snapshot.instruments[0],symbol});
+     if(symbol!=='NZDUSD')account.exit_sources[symbol]={...account.exit_sources.EURUSD,revision_id:symbol};
+     account.trend_pending.symbols[symbol]={gtc:{...account.trend_pending.symbols.EURUSD.gtc,rolling:symbol!=='GBPUSD'}};
+   }
    const orders=['1.06250','1.06240','1.06230'].map((open_price,i)=>({
      ticket:String(i+1),symbol:'EURUSD',status:'position',order_type:'sell',open_price,
      lots:i===2?'0.04':'0.03',sl:i?'1.06500':'1.06250',tp:['1.06000','1.05900','1.05800'][i],
@@ -914,6 +919,10 @@ const server = http.createServer(async (req, res) => {
    await expect(form.locator('#plan-deviation')).toBeVisible();
    await expect(form.locator('.entry-modes')).toHaveCount(0);
    await page.screenshot({path:path.join(out,'watch-create.png')});
+   await form.locator('#plan-symbol').click();
+   await expect(page.getByRole('option',{name:'AUDUSD',exact:true})).toBeVisible();
+   for(const name of ['NZDUSD','GBPUSD'])await expect(page.getByRole('option',{name,exact:true})).toHaveCount(0);
+   await page.getByRole('option',{name:'AUDUSD',exact:true}).click();
    assert.deepEqual(errors,[]);
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();

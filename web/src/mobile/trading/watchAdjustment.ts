@@ -1,5 +1,12 @@
 import type {Plan, Spec, Step} from "./trading";
 
+export function existingGuard(plan:Plan, positionId:string) {
+  const overlay=plan.watch_scope?.spec;
+  const source=overlay && Object.values(overlay.positions??{}).includes(positionId) ? overlay : plan.approved_spec;
+  return source?.steps.find(s=>s.intent.sl_policy==="entry_break_even_v1" &&
+    (source.entry_policy || source.positions?.[s.intent.position_step??""]===positionId))?.condition?.threshold;
+}
+
 export function watchAdjustment(plan:Plan, guard:string, tp:string): Spec {
   const prior=plan.approved_spec;
   const review=plan.broker_review;
@@ -24,8 +31,9 @@ export function watchAdjustment(plan:Plan, guard:string, tp:string): Spec {
     if(!source)throw Error("缺少原授权，无法核对交易限制");
     const {symbol,rule_version,max_loss_usd,max_spread,max_deviation}=source.intent;
     const base={symbol,rule_version,max_loss_usd,max_spread,max_deviation,position_step:alias,action:"modify" as const};
-    if(guard)steps.push({id:"guard_"+alias,module:"protection",
-      condition:{source:"mt4_exit_v1",kind:order.order_type==="buy"?"at_or_above":"at_or_below",threshold:guard},
+    const level=guard || existingGuard(plan,item.position_id);
+    if(level)steps.push({id:"guard_"+alias,module:"protection",
+      condition:{source:"mt4_exit_v1",kind:order.order_type==="buy"?"at_or_above":"at_or_below",threshold:level},
       intent:{...base,sl_policy:"entry_break_even_v1"}});
     if(tp)steps.push({id:"target_"+alias,module:"protection",condition:{kind:"immediate"},intent:{...base,tp}});
   }

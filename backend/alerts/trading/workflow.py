@@ -111,12 +111,10 @@ def classify(plan, spec, states, facts, owned, pending, conflict, *, verified=Fa
     return "watching", "observing", "track"
 
 
-def touch_stops(db, acct, plan, commands, positions, orders):
+def touch_stops(db, acct, plan, commands, positions, orders, *, scoped=False):
     """Validate every original fill and any authoritative pre-fill stop changes."""
     from .positions import current_openings, same_order
     from .reconciliation import matches
-    from .watch_scope import current
-    scoped = current(db, plan)
     entries = {}
     for cmd in commands:
         result = cmd.result or {}
@@ -805,7 +803,8 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         cancelled = p.state == "expired" and withdrawal == "manual" and bool(p.approved_version)
         if cancelled:
             results[pid] = "user_cancelled"
-        if touch and flags.get("scope_parent") == p.approved_version and flags.get("scope_version"):
+        scoped = touch and flags.get("scope_parent") == p.approved_version and flags.get("scope_version")
+        if scoped:
             from .schemas import PlanSpec
             from .touch import expand
             projected = expand(db, p, PlanSpec.model_validate(spec))
@@ -831,7 +830,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                     and len(parts) == len(owned_tickets) == progress["parts"]
                     and {part.get("ticket") for part in parts} == owned_tickets
                     and not any(state in ACTIVE or state in {"unknown", "rejected", "failed"} for state in states)
-                    and touch_stops(db, acct, p, current, positions, orders)):
+                    and touch_stops(db, acct, p, current, positions, orders, scoped=scoped)):
                 complete_fill_verified = True
                 classification = {**classification, first: dict(evidence, status=None)}
         group, phase, action = classify(
@@ -840,7 +839,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             settled=(pid in confirmed_ends or cancelled) and (p.state != "expired" or not tickets.intersection(orders)),
         )
         if touch and positions and not has_management(spec) and phase in {"unmanaged", "pending"}:
-            if touch_stops(db, acct, p, current, positions, orders):
+            if touch_stops(db, acct, p, current, positions, orders, scoped=scoped):
                 group, phase, action = "watching", "fixed_stop", "track"
             elif fresh:
                 group, phase, action = "processing", "reconcile", "reconcile"
