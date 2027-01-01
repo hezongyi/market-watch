@@ -103,7 +103,23 @@ def handle(request):
     with resume(checkpoint, request.get("page")) as runtime:
         params = request.get("params", {})
         trace = []
-        if runtime.practice:
+        blocked = None
+        if runtime.modeled and action == "advance":
+            from .minute_model import advance as move_minutes
+
+            actions, blocked = move_minutes(runtime, request["page"])
+            result = None
+        elif runtime.modeled and action in {
+            "preview",
+            "activate",
+            "control",
+            "approve",
+            "manual",
+            "apply",
+        }:
+            result = operation(runtime, action, params)
+            actions = [] if action == "preview" else runtime.pump()
+        elif runtime.practice:
             if action not in {
                 "create",
                 "advance",
@@ -146,6 +162,8 @@ def handle(request):
             if runtime.practice:
                 from ..trading import archive_query
 
+                if blocked:
+                    archive["blocked"] = blocked
                 archive["archive"] = archive_query.orders(
                     db, [acct], s.ArchiveQuery(account_id=ACCOUNT)
                 )

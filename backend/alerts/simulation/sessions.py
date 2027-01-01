@@ -57,7 +57,7 @@ class SimulationRequest(Input):
         elif not self.session_id or self.account_id != "sim-" + str(self.session_id):
             raise ValueError("请核对模拟账户")
         fields = {
-            "create": {"sample", "source", "frame", "at", "balance", "parent"},
+            "create": {"sample", "source", "frame", "at", "balance", "parent", "model"},
             "quote": {"bid", "ask"},
             "preview": {"plan_id"},
             "advance": {"unit", "layout"},
@@ -113,9 +113,11 @@ def digest_params(params):
 def run(ctx, q, *, practice=False):
     from . import playback
 
+    modeled = q.action in {"preview", "activate", "approve", "manual", "control", "apply", "lookup"}
     if practice and (
         ctx is not None
-        or q.action
+        or not (modeled and q.params)
+        and q.action
         not in {
             "create",
             "inspect",
@@ -152,6 +154,10 @@ def run(ctx, q, *, practice=False):
                 reject()
             if practice and q.action != "end":
                 playback.verify(db, row.view["playback"])
+                if modeled and (
+                    not row.view["playback"].get("model") or row.view["playback"].get("blocked")
+                ):
+                    reject("NO_QUOTE", "当前会话不能模拟成交")
             if q.action == "share" and subject != row.owner:
                 reject()
             if q.action == "lookup":
@@ -252,6 +258,8 @@ def run(ctx, q, *, practice=False):
         )
         if practice:
             view["archive"] = output.pop("archive")
+            if stopped := output.pop("blocked", None):
+                config.update(blocked=stopped, last_bar=checkpoint["at"])
         response = output
     status = {"pause": "paused", "end": "ended"}.get(q.action, "active")
     if config:

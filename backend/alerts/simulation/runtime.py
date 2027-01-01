@@ -34,7 +34,7 @@ def decode(value):
 class Runtime:
     def __init__(self, checkpoint, page=None):
         self.practice = (checkpoint or {}).get("practice") or (
-            {k: page[k] for k in ("symbol", "balance")} if page else None
+            {k: page.get(k) for k in ("symbol", "balance", "model")} if page else None
         )
         self.tape = Tape(0 if self.practice else START - 7 * 24 * HOUR)
         if checkpoint:
@@ -65,15 +65,26 @@ class Runtime:
                     )
                     bid = Decimal("1.10000") + Decimal("0.00001") * ticks
                     self.tape.quote("EURUSD", str(bid), str(bid + Decimal("0.00010")))
-        if page:
+        from .minute_model import MODEL, mark
+
+        self.modeled = bool(
+            self.practice
+            and self.practice.get("model") == MODEL
+            and self.practice["symbol"] == "EURUSD"
+        )
+        if page and not (self.modeled and checkpoint):
             from .playback import load_prefix
 
             load_prefix(self.tape, page)
+            if self.modeled:
+                mark(self.tape, Decimal(page["bars"][-1]["close"]))
         snap = synthetic_snapshot(self.tape, practice=bool(self.practice))
         if self.practice:
-            snap["instruments"][0].update(symbol=self.practice["symbol"], trade_allowed=False)
+            snap["instruments"][0].update(
+                symbol=self.practice["symbol"], trade_allowed=self.modeled
+            )
             snap.update(
-                trading_allowed=False,
+                trading_allowed=self.modeled,
                 balance=str(self.practice["balance"]),
                 equity=str(self.practice["balance"]),
                 free_margin=str(self.practice["balance"]),

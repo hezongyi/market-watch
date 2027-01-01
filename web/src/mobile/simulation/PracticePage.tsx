@@ -29,6 +29,7 @@ export default function PracticePage({ id }: { id?: string }) {
     [error, warn] = useState("");
   const [lines, draw] = useState<Record<string, ExitLinePoint[]>>({});
   const [tab, select] = useState("overview");
+  const [model, setModel] = useState(false);
   const [playing, play] = useState(false);
   const location = useLocation();
   const client = useMemo(
@@ -73,6 +74,7 @@ export default function PracticePage({ id }: { id?: string }) {
     };
   }, [client, id]);
   useEffect(() => {
+    setModel(false);
     if (!src) return;
     change(
       dateTimeInput(
@@ -108,6 +110,9 @@ export default function PracticePage({ id }: { id?: string }) {
           at: times[0],
           frame,
           source: src.id,
+          ...(model && src.symbol === "EURUSD"
+            ? { model: "eurusd-m1-v1" }
+            : {}),
           balance,
         });
         window.location.assign(link(r.session_id));
@@ -131,7 +136,12 @@ export default function PracticePage({ id }: { id?: string }) {
     }
   }
   useEffect(() => {
-    if (blocked || document.hidden || view?.status !== "active") {
+    if (
+      config?.blocked ||
+      blocked ||
+      document.hidden ||
+      view?.status !== "active"
+    ) {
       play(false);
       return;
     }
@@ -152,7 +162,7 @@ export default function PracticePage({ id }: { id?: string }) {
     <select
       aria-label="复盘周期"
       value={frame}
-      disabled={busy || blocked}
+      disabled={busy || blocked || !!config?.blocked}
       onChange={(e) => {
         play(false);
         period(e.target.value);
@@ -164,6 +174,8 @@ export default function PracticePage({ id }: { id?: string }) {
     </select>
   );
   const chart = (
+    open: (preset: import("../trading/chartDraft").ChartPreset) => void,
+  ) => (
     <div className="practice-chart">
       <p>
         {config?.symbol} · {frame} · 仅显示已收盘柱
@@ -203,7 +215,70 @@ export default function PracticePage({ id }: { id?: string }) {
       ) : (
         <p>当前周期暂无已收盘柱</p>
       )}
-      <small>点选两根完整柱画线。缺连续双边报价，仅供观察和草稿练习。</small>
+      <small>
+        点选两根完整柱画线。
+        {config?.model
+          ? "按分钟模拟，价格及结果均为估算。"
+          : "缺连续双边报价，仅供观察和草稿练习。"}
+      </small>
+      {config?.model &&
+        !config.blocked &&
+        view?.status === "active" &&
+        lines[frame]?.length === 2 && (
+          <div className="simulation-controls">
+            {(["buy", "sell"] as const).map((side) => (
+              <button
+                key={side}
+                disabled={busy || blocked || playing}
+                onClick={async () => {
+                  try {
+                    const account = view.state,
+                      symbol = config.symbol,
+                      source = account.exit_sources?.[symbol],
+                      contract = account.snapshot.instruments?.find(
+                        (i) => i.symbol === symbol,
+                      ),
+                      points = lines[frame];
+                    if (!source || !contract?.tick_size || !contract.version)
+                      throw Error("缺少复盘行情或合约");
+                    const { verifyChartIntent } =
+                      await import("../trading/chartDraft");
+                    const preset = await verifyChartIntent(
+                      account,
+                      {
+                        token: crypto.randomUUID(),
+                        accountId: account.id,
+                        source,
+                        basis: "bid",
+                        frame,
+                        symbol,
+                        side,
+                        points,
+                        bars: bars.filter((b) =>
+                          points.some((pt) => pt.start === b.start),
+                        ),
+                        contract: contract.version,
+                        tick: contract.tick_size,
+                      },
+                      new AbortController().signal,
+                      client.environment.readBars,
+                    );
+                    if (
+                      client.view === view &&
+                      !client.pending &&
+                      !client.closed
+                    )
+                      open(preset);
+                  } catch (e) {
+                    warn(errorMessage(e));
+                  }
+                }}
+              >
+                {side === "buy" ? "按线做多" : "按线做空"}
+              </button>
+            ))}
+          </div>
+        )}
     </div>
   );
   return (
@@ -221,13 +296,20 @@ export default function PracticePage({ id }: { id?: string }) {
               {id ? "复盘记录" : "返回更多"}
             </a>
           </div>
+          {config?.blocked && (
+            <p role="alert">
+              {displayTime(config.blocked.at)} · {config.blocked.reason}
+              。已停止，保留此前结果。
+            </p>
+          )}
           {error && <p role="alert">{error}</p>}
           {view && config && (
             <div>
               <time>{displayTime(view.at)}</time>
               <span>
                 {config.parent ? "事后对照 · " : ""}
-                {config.symbol} · M1 Bid
+                {config.symbol} · M1 Bid{" "}
+                {config.model && "· 假设点差和费用 · 估算"}
               </span>
             </div>
           )}
@@ -272,10 +354,28 @@ export default function PracticePage({ id }: { id?: string }) {
                     onChange={(e) => fund(+e.target.value)}
                   />
                 </label>
-                <p>
-                  分钟柱练习 ·
-                  可观察走势、画线、制定草稿。无连续双边报价时不模拟成交。
-                </p>
+                {src.symbol === "EURUSD" && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={model}
+                      onChange={(e) => setModel(e.target.checked)}
+                    />
+                    交易思路演练 · 假设点差和费用
+                  </label>
+                )}
+                {model && src.symbol === "EURUSD" ? (
+                  <p>
+                    教学模型 v1 · 每手 100,000 EUR，最小变动 0.00001，每手每点 1
+                    USD，无需换汇。Ask 按 Bid 加
+                    0.00010，假设免佣、免隔夜费，跳空按开盘报价成交。仅为分钟估算。
+                  </p>
+                ) : (
+                  <p>
+                    分钟柱练习 ·
+                    可观察走势、画线、制定草稿。无连续双边报价时不模拟成交。
+                  </p>
+                )}
                 <button disabled={busy} onClick={() => void act("create")}>
                   新建复盘
                 </button>
@@ -323,7 +423,9 @@ export default function PracticePage({ id }: { id?: string }) {
                   block,
                   result: (
                     <p className="trading-notice">
-                      观察练习 · 缺少连续双边报价，成交与盈亏无法判断。
+                      {config.model
+                        ? "交易思路演练 · 分钟估算，固定点差 0.00010，假设免佣与免隔夜费，USD 计价。"
+                        : "观察练习 · 缺少连续双边报价，成交与盈亏无法判断。"}
                     </p>
                   ),
                 }}
@@ -334,12 +436,15 @@ export default function PracticePage({ id }: { id?: string }) {
                 <div>
                   {picker}
                   <button
-                    disabled={busy || blocked}
+                    disabled={busy || blocked || !!config?.blocked}
                     onClick={() => void act("advance")}
                   >
                     下一根
                   </button>
-                  <button disabled={blocked} onClick={() => play(!playing)}>
+                  <button
+                    disabled={blocked || !!config?.blocked}
+                    onClick={() => play(!playing)}
+                  >
                     {playing ? "暂停播放" : "播放"}
                   </button>
                   <button
