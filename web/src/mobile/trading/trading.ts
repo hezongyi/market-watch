@@ -290,6 +290,7 @@ export class TradingSession {
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
   readonly planDetails = new Map<string, Plan>();
+  readonly planSummaries = new WeakSet<Plan>();
 
   async recoverAmendment(key: string) {
     if (!this.profile || this.pendingAmendments.has(key)) return this.pendingAmendments.get(key);

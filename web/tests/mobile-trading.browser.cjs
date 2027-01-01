@@ -1000,7 +1000,15 @@ const server = http.createServer(async (req, res) => {
        progress_r:'1.50',observed_at:now,quote:'1.09700'}));
      await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
      await trade.getByRole('tab',{name:'计划',exact:true}).click();
+     let release;
+     if(kind==='uniform') statusDetailGate=new Promise(resolve=>{release=resolve;});
      await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+     if(release){
+       await expect(dialog().locator('.plan-loading')).toBeVisible();
+       await expect(dialog().locator('.watch-card,.hero:not(.plan-loading)')).toHaveCount(0);
+       release();
+       statusDetailGate=undefined;
+     }
      const hero=dialog().locator('.plan-next-card');
      await expect(hero.locator('.entry-plot')).toBeVisible();
      return hero;

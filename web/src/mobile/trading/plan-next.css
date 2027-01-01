@@ -121,3 +121,24 @@
 .plan-next-card .next-review p {
   margin: 0 0 6px;
 }
+
+.plan-sheet .oms-overview .plan-loading {
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+  color: var(--muted);
+}
+.plan-loading i {
+  display: block;
+  width: 64%;
+  height: 1.2em;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 6px;
+}
+.plan-loading i:nth-of-type(2) { width: 42%; }
+.plan-loading i.plan-loading-chart,
+.plan-sheet .oms-overview .plan-next-card button.next-empty:not([data-slot]) {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 320 / 124;
+}

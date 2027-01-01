@@ -226,7 +226,9 @@ export default function TradingPage({ online, target, session, openChart }: { on
   }, [chartVisible, routeAccount, targetAccount, targetPlan, targetCommand, busy, dirty, planEditor, sheetOpen, accounts.length, navigate]);
   const changed = () => { setRefresh(r => r + 1); };
   const detail = usePlanRead(session, route, online, refresh);
+  // List rows lack broker reconciliation. Never mount a detail layout from them while reading.
   const plan = detail.plan;
+  const waitingForDetail = online && !detail.problem && (!plan || session.planSummaries.has(plan));
   const ruleHeader = route?.page === "rule" && plan ? ruleContext(plan,new URLSearchParams(location.search)) : undefined;
   const allowedToView = !verifiedRead || !!account;
   useLayoutEffect(() => {
@@ -476,7 +478,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
     .flatMap(ticket => plansForTicket(account?.plans || [], ticket).map(plan => plan.id)));
   function openFilters() {setFilterOpening(value => value + 1); setFiltersOpen(true);}
   function open(value: NonNullable<typeof sheet>) { setLoadedPool(false); sheetAccountId.current = account?.id || ""; setSheet(value); setSheetOpen(true); }
-  function pushPlan(id: string, page: PlanPage = "main", query?: URLSearchParams, summary?: Plan, replace = false, replay?: PlanHistory) {
+  function pushPlan(id: string, page: PlanPage = "main", query?: URLSearchParams, summary?: Plan, replace = false, replay?: PlanHistory, fromList = false) {
     if (busy || dirty) return;
     if (!account) return;
     if (route?.page === "manage" && route.planId === id) replace = true;
@@ -484,7 +486,12 @@ export default function TradingPage({ online, target, session, openChart }: { on
     if (summary) {
       const key = planCacheKey(account.id, id);
       const previous = session.planDetails.get(key);
-      if (!previous || summary.version > previous.version || summary.broker_review) session.planDetails.set(key, summary);
+      const partial = fromList && account.watch_v1;
+      if (!previous || summary.version > previous.version ||
+          (summary.version === previous.version && (!partial || session.planSummaries.has(previous)))) {
+        if (partial) session.planSummaries.add(summary);
+        session.planDetails.set(key, summary);
+      }
     }
     setDirty(false); setBusy(false); setLoadedPool(false);
     const replayKey = replay && crypto.randomUUID();
@@ -494,7 +501,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   }
   function openPlanHistory(id: string, replay?: PlanHistory) {
     setSheetOpen(false);
-    pushPlan(id, "main", undefined, account?.plans.find(item => item.id === id), false, replay);
+    pushPlan(id, "main", undefined, account?.plans.find(item => item.id === id), false, replay, true);
   }
   function backFromPlan() {
     if (!route) return;
@@ -512,6 +519,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const detailOrder = sheet?.kind === "detail" ? sheet.order : undefined;
   const historical = detailOrder?.status === "closed" || detailOrder?.status === "cancelled";
   const loadingOrders=account?.page?.next_order_offset!=null && (!pnl.complete||pnl.outdated);
+  const awaitingSnapshot = online && account && !archived && verifiedOrderAccount !== account.id;
   const needsOrderRead = !!account && (verifiedOrderAccount !== account.id || loadingOrders);
   useEffect(()=>{
     if((sheet?.kind==="handoff"||planEditor||needsPlanOrders)&&!needsOrderRead)setLoadedPool(true);
@@ -596,18 +604,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
         </TabsContent>
         <TabsContent value="plans">
           {tab==="plans" && <PlanDiagnostics account={account} online={online} stale={stale}/>}
-          {!account.plans.length && (account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
+          {!account.plans.length && (awaitingSnapshot ? <p className="trading-empty" role="status">正在读取计划…</p> : account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
             <div className="empty trading-plan-empty" role="status"><CircleCheck size={28} aria-hidden="true" /><h3>暂无交易计划</h3></div>)}
           {!!account.plans.length && <TradingPlanList key={account.id} refresh={refresh} online={online} account={account} stale={stale} plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
             cursors={account.page?.group_cursors} counts={account.page?.counts} countReady={planPagesCache.current?.accountId === account.id && planPagesCache.current.refresh === refresh}
-            open={plan => pushPlan(plan.id, "main", undefined, plan)} />}
+            open={plan => pushPlan(plan.id, "main", undefined, plan, false, undefined, true)} />}
           {account.page?.cursor && <div ref={pageEnd} aria-hidden="true" />}
         </TabsContent>
         <TabsContent value="orders" className="trading-orders-panel">
           {archived&&<div className="trading-empty">此账户已归档 <Button variant="ghost" onClick={()=>setTab("events")}>查看历史订单</Button></div>}
-          {!archived && !verifiedOrders.length && <p className="trading-empty">{account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
+          {!archived && !verifiedOrders.length && <p className="trading-empty">{awaitingSnapshot || loadingOrders && online ? "正在读取订单…" : account.snapshot.complete ? "本次快照没有持仓或挂单" : "尚无完整的订单快照"}</p>}
           {orderSymbol && <div className="order-symbol-filter"><Button variant="outline" onClick={() => {setOrderSymbol(""); if (surface.current) surface.current.scrollTop = 0;}} aria-label={`清除 ${orderSymbol} 品种筛选`}>{orderSymbol}<X data-icon="inline-end" aria-hidden="true" /></Button></div>}
-          {orderSymbol && !pnl.orders.some(o => o.symbol === orderSymbol && ["position", "pending"].includes(o.status)) && <p className="trading-empty">{pnl.complete ? "该品种暂无持仓或挂单" : "正在读取该品种订单"}</p>}
+          {orderSymbol && !awaitingSnapshot && !loadingOrders && !pnl.orders.some(o => o.symbol === orderSymbol && ["position", "pending"].includes(o.status)) && <p className="trading-empty">{pnl.complete ? "该品种暂无持仓或挂单" : "正在读取该品种订单"}</p>}
           {!archived && <TradingOrderList
             orders={orderSymbol ? pnl.orders.filter(o => o.symbol === orderSymbol) : verifiedOrders}
             snapshot={orderSnapshot ?? account.snapshot}
@@ -647,7 +655,18 @@ export default function TradingPage({ online, target, session, openChart }: { on
       </div> : undefined}
       manage={plan && route.page === "main" && plan.state !== "archived" && plan.approved_version && allowedToView
         ? () => pushPlan(plan.id, "manage") : undefined}>
-      {footer => account && plan && allowedToView ? (() => {
+      {footer => allowedToView && waitingForDetail ? (
+        <div className="mobile-trading plan-sheet" role="status" aria-label="正在读取计划">
+          <div className="oms-overview">
+            <section className="hero plan-loading" aria-hidden="true">
+              {route.page === "main" && plan && planPresentation(plan).group === "watch" && <strong>下一步</strong>}
+              <i/><i/>
+              {route.page === "main" && <i className="plan-loading-chart"/>}
+              <i/>
+            </section>
+          </div>
+        </div>
+      ) : account && plan && allowedToView ? (() => {
         const batch = !!(Object.keys(plan.spec.external ?? {}).length || Object.keys(plan.spec.positions ?? {}).length);
         const continuing = plan.workflow?.phase==="renewal" && new URLSearchParams(location.search).get("renew")==="1";
         const editingBatch = route.page === "edit" && !continuing && (batch || !!plan.workflow?.controls_enabled &&

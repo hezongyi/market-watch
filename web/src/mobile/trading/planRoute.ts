@@ -47,7 +47,7 @@ export function usePlanRead(session: TradingSession, route: PlanRoute | undefine
           throw Object.assign(new Error("计划与当前账户不符"), {status: 404});
         const prior = session.planDetails.get(key!);
         if (!prior || prior.version < plan.version || (prior.version===plan.version &&
-          (prior.workflow?.as_of ?? 0) <= (plan.workflow?.as_of ?? 0))) session.planDetails.set(key!, plan);
+          (session.planSummaries.has(prior) || (prior.workflow?.as_of ?? 0) <= (plan.workflow?.as_of ?? 0)))) session.planDetails.set(key!, plan);
         setLastRead({ key: key!, at: Date.now() });
         setFailure(undefined);
         clearTradingReadFailure("plan detail");
