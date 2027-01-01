@@ -87,7 +87,9 @@ def prepare(db, q, view):
             base = parent.view["playback"]
             config = {k: base[k] for k in ("source", "at", "frame", "balance")}
             config["parent"] = parent.id
-        elif set(p) != {"source", "at", "frame", "balance"}:
+            if base.get("model"):
+                config["model"] = base["model"]
+        elif set(p) - {"model"} != {"source", "at", "frame", "balance"}:
             fail("INVALID_ARGUMENT", "请选择行情版本、周期、起点和资金")
         else:
             config = dict(p)
@@ -98,6 +100,12 @@ def prepare(db, q, view):
     else:
         config = dict(view["playback"])
     v, symbol = verify(db, config)
+    from .minute_model import MODEL
+
+    if "model" in config and (config["model"] != MODEL or symbol != "EURUSD"):
+        fail("INVALID_ARGUMENT", "此行情缺少可用的演练合约与换汇模型")
+    if config.get("blocked") and q.action == "advance":
+        fail("INVALID_ARGUMENT", "顺序无法判断，请结束复盘或从起点重做")
     config.update(symbol=symbol, end=min(v.end, v.cursor, st.now_ms()))
     if q.action == "advance":
         if p.get("unit") not in FRAMES:
@@ -116,12 +124,16 @@ def prepare(db, q, view):
     bars = prices(db, v, left, at)
     if initial and not bars:
         fail("INVALID_ARGUMENT", "起点前七天无可用分钟柱")
+    if initial and config.get("model") and bars[-1]["end"] != at:
+        fail("INVALID_ARGUMENT", "请选择有已确认分钟收盘价的起点")
     config["precision"] = "M1 Bid"
     config["last_bar"] = bars[-1]["end"] if bars else config.get("last_bar")
-    return config, dict(at=at, bars=bars, symbol=symbol, balance=config["balance"])
+    return config, dict(
+        at=at, bars=bars, symbol=symbol, balance=config["balance"], model=config.get("model")
+    )
 
 
-def load_prefix(tape, page):
+def load_prefix(tape, page, *, prune=True):
     tape.advance(page["at"])
     minutes = tape.minutes.setdefault(page["symbol"], {})
     for bar in page["bars"]:
@@ -130,6 +142,8 @@ def load_prefix(tape, page):
         minutes[bar["start"]] = {
             k: Decimal(v) if k in ("open", "high", "low", "close") else v for k, v in bar.items()
         }
+    if not prune:
+        return
     for t in list(minutes):
         if t < tape.at - 14 * DAY:
             del minutes[t]

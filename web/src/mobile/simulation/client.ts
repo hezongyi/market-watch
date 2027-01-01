@@ -8,6 +8,8 @@ import { readBarsWith } from "../trading/barsReader";
 import type { PlanBar } from "../trading/PlanCandleChart";
 
 export type Practice = {
+  model?: string;
+  blocked?: { at: number; reason: string };
   source: string;
   symbol: string;
   frame: string;

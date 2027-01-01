@@ -74,7 +74,7 @@ function mergePlanPages(current: Account, cachedPlans: Plan[]): Account {
   return { ...current, plans: [...plans.values()], page: { ...current.page, next_plan_offset: null } };
 }
 
-export default function TradingPage({ online, target, session, openChart, practice }: { practice?:{tab?:string;select:(tab:string)=>void;chart:React.ReactNode;result:React.ReactNode;block:(blocked:boolean)=>void}; online: boolean; target: URLSearchParams; session: TradingSession; openChart(t:ArchivedTrade):void }) {
+export default function TradingPage({ online, target, session, openChart, practice }: { practice?:{tab?:string;select:(tab:string)=>void;chart:(open:(preset:ChartPreset)=>void)=>React.ReactNode;result:React.ReactNode;block:(blocked:boolean)=>void}; online: boolean; target: URLSearchParams; session: TradingSession; openChart(t:ArchivedTrade):void }) {
   const { trading, now: businessNow, virtual, revision, readBars } = useTradingEnvironment();
   const navigate = useNavigate();
   const [linked,setLinked]=useState<LinkedOrder>();
@@ -551,7 +551,7 @@ export default function TradingPage({ online, target, session, openChart, practi
     <MobileOverlaysProvider>
     <PlanEntryPage session={session} key={account.id} account={account} identity={<AccountIdentity account={account} compact />}
       preset={planEditor.preset} templateStart={planEditor.templateStart} initialDraft={planEditor.draft} online={canDraft} changed={changed}
-      close={() => { setPlanEditor(undefined); if(planEditor.preset)navigate(-1); }}
+      close={() => { setPlanEditor(undefined); if(planEditor.preset && !practice)navigate(-1); }}
       openSaved={plan => { if ((routeAccount ?? activeAccount.current) === account.id) { setPlanEditor(undefined); pushPlan(plan.id, "main", undefined, plan, !!route); } }}
       renderManagement={(composer, stateChanged) => (!loadingOrders || loadedPool) ?
         <HoldingHandoff account={{...account,snapshot:orderSnapshot ?? account.snapshot}} orders={verifiedOrders} start={{}} composer={composer}
@@ -601,7 +601,7 @@ export default function TradingPage({ online, target, session, openChart, practi
           </Button>)}
         <TabsPanels>
         <TabsContent value="overview">
-          {practice?practice.chart:<TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={stale} active={!route && tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />}
+          {practice?practice.chart(preset=>setPlanEditor({accountId:account.id,templateStart:false,preset})):<TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={stale} active={!route && tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />}
         </TabsContent>
         <TabsContent value="plans">
           {tab==="plans" && <PlanDiagnostics account={account} online={online} stale={stale}/>}

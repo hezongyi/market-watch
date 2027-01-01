@@ -86,7 +86,7 @@ class VirtualTerminal(MockTerminal):
         )
         return snap
 
-    def match(self, symbol, bid, ask):
+    def match(self, symbol, bid, ask, *, value_only=False):
         snap = self.snapshot()
         contract = next(i for i in snap["instruments"] if i["symbol"] == symbol)
         rate = Decimal(contract["tick_value"]) / Decimal(contract["tick_size"])
@@ -96,7 +96,7 @@ class VirtualTerminal(MockTerminal):
             kind = order["order_type"]
             buy = kind.startswith("buy")
             if order["status"] == "pending":
-                if self.fill_limit == 0:
+                if value_only or self.fill_limit == 0:
                     continue
                 price = ask if buy else bid
                 diff = (price - Decimal(order["open_price"])) * (1 if buy else -1)
@@ -119,6 +119,8 @@ class VirtualTerminal(MockTerminal):
             )
             order["profit"] = str(profit)
             sl, tp = Decimal(order["sl"]), Decimal(order["tp"])
+            if value_only:
+                continue
             if (sl and sign * (exit_price - sl) <= 0) or (tp and sign * (exit_price - tp) >= 0):
                 order.update(
                     status="closed",
