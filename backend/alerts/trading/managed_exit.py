@@ -29,6 +29,9 @@ def candles(db, source, symbol, at, count, *, before=None):
             or revision.rules["aggregation_calendar"] != source.calendar
             or instrument.symbol.replace("_", "").replace("/", "") != symbol):
         fail("SOURCE_BINDING_CHANGED", "已批准行情、品种或日界线无法核对")
+    if db.info.get("simulation_feed") is not None and db.get_bind().dialect.name == "sqlite":
+        bars = db.info["simulation_feed"].closed(symbol, source.timeframe, at)
+        return [bar for bar in bars if before is None or bar["start"] < before][-count:]
     if not db.get(CompositePreparation, revision.id):
         fail("ANALYSIS_INPUT_PENDING", "等待确认行情准备完成")
     try:

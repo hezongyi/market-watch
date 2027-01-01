@@ -19,6 +19,9 @@ class MockTerminal:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO facts VALUES ('snapshot',?)", (canonical(snapshot),))
 
+    def now_ms(self):
+        return int(time.time() * 1000)
+
     def snapshot(self):
         snap = json.loads(self.db.execute("SELECT body FROM facts WHERE key='snapshot'").fetchone()[0])
         at = int(time.time() * 1000)
@@ -44,7 +47,7 @@ class MockTerminal:
             snap = self.snapshot()
             if snap["identity"] != frame["identity"] or snap["identity"]["environment"] != "demo":
                 raise ValueError("Mock identity mismatch")
-            if frame["expires_at"] < int(time.time() * 1000):
+            if frame["expires_at"] < self.now_ms():
                 raise ValueError("Expired command")
             payload = frame["payload"]
             target = next((o for o in snap["orders"] if o["ticket"] == payload.get("ticket")), None)

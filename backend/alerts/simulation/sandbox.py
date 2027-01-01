@@ -1,0 +1,152 @@
+"""One disposable process per run. No server settings or DB handles inherited."""
+
+import ctypes as c
+import errno
+import json
+import os
+import resource
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+LIMIT = 2 * 1024 * 1024
+
+
+def filesystem():
+    """Linux Landlock ABI 1. Read only interpreter, module trees and zone data."""
+    libc = c.CDLL(None, use_errno=True)
+    if libc.syscall(444, 0, 0, 1) < 1:
+        raise RuntimeError("Landlock unavailable")
+    allowed = (1 << 13) - 1
+    policy = libc.syscall(444, c.byref(c.c_uint64(allowed)), 8, 0)
+    if policy < 0:
+        raise RuntimeError("Landlock policy failed")
+    try:
+        root = Path(__file__).resolve().parents[3]
+        paths = [
+            Path(sys.base_prefix) / "lib",
+            Path(sys.prefix) / "lib",
+            Path("/usr/lib"),
+            Path("/usr/share/zoneinfo"),
+            root / "backend" / "alerts",
+            root / "adapters" / "mt4" / "agent",
+            Path("/etc/localtime"),
+            Path("/dev/null"),
+            Path("/dev/urandom"),
+            Path.cwd(),
+        ]
+        for path in paths:
+            if not path.exists():
+                continue
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            try:
+                rights = allowed if path == Path.cwd() else (12 if path.is_dir() else 4)
+                rule = (c.c_uint64 * 2)(rights, fd)
+                if libc.syscall(445, policy, 1, c.byref(rule), 0):
+                    raise RuntimeError("Landlock rule failed")
+            finally:
+                os.close(fd)
+        if libc.prctl(38, 1, 0, 0, 0) or libc.syscall(446, policy, 0):
+            raise RuntimeError("Landlock unavailable")
+    finally:
+        os.close(policy)
+    try:
+        Path("/proc/self/environ").read_bytes()
+    except PermissionError:
+        return
+    raise RuntimeError("Unexpected filesystem access")
+
+
+def restrict():
+    if os.getenv("ALERTS_DATABASE_URL") != "sqlite://" or os.getcwd() != os.getenv("HOME"):
+        raise RuntimeError("Invalid sandbox")
+    for kind, cap in (
+        (resource.RLIMIT_AS, 1024**3),
+        (resource.RLIMIT_CPU, 55),
+        (resource.RLIMIT_FSIZE, 64 * 1024**2),
+        (resource.RLIMIT_CORE, 0),
+    ):
+        resource.setrlimit(kind, (cap, cap))
+    import adapters.mt4.agent  # noqa: F401
+
+    filesystem()
+    lib = c.CDLL("libseccomp.so.2")
+    lib.seccomp_init.restype = c.c_void_p
+    ctx = c.c_void_p(lib.seccomp_init(0x7FFF0000))
+    if not ctx:
+        raise RuntimeError("seccomp unavailable")
+    try:
+        for name in (
+            "socket",
+            "connect",
+            "socketpair",
+            "execve",
+            "execveat",
+            "ptrace",
+            "process_vm_readv",
+            "process_vm_writev",
+            "io_uring_setup",
+        ):
+            n = lib.seccomp_syscall_resolve_name(name.encode())
+            if n < 0 or lib.seccomp_rule_add(ctx, 0x50000 | errno.EPERM, n, 0):
+                raise RuntimeError("Isolation failure")
+        if lib.seccomp_load(ctx):
+            raise RuntimeError("Isolation failure")
+    finally:
+        lib.seccomp_release(ctx)
+    try:
+        socket.socket()
+    except PermissionError:
+        return
+    raise RuntimeError("Networking available")
+
+
+def execute():
+    # Installed API uses /app for the packaged adapter and backend source.
+    root = Path(__file__).resolve().parents[3]
+    if not (root / "adapters/mt4/agent/mock.py").is_file():
+        root = Path("/app")
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="oms-") as home:
+        env = dict(
+            HOME=home,
+            TMPDIR=home,
+            ALERTS_DATABASE_URL="sqlite://",
+            PYTHONPATH=os.pathsep.join(map(str, (root / "backend", root))),
+            OPENBLAS_NUM_THREADS="1",
+            PYTHONHASHSEED="0",
+            PYTHONDONTWRITEBYTECODE="1",
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "alerts.simulation.sandbox"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            cwd=home,
+            env=env,
+            timeout=60,
+            check=True,
+        )
+        if len(result.stdout) > LIMIT:
+            raise ValueError("Report too large")
+        report = json.loads(result.stdout)
+        return dict(report, elapsed_ms=int((time.monotonic() - started) * 1000))
+
+
+if __name__ == "__main__":
+    restrict()
+    from .example import run
+
+    cases = [run(buy) for buy in (True, False)]
+    print(
+        json.dumps(
+            dict(
+                source="synthetic",
+                suite="r6",
+                cases=cases,
+                peak_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+            )
+        )
+    )

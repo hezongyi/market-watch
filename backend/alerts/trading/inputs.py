@@ -8,6 +8,8 @@ from .domain import fail
 
 
 def observation(db, revision, at):
+    if db.info.get("simulation_feed") is not None and db.get_bind().dialect.name == "sqlite":
+        return db.info["simulation_feed"].observation(revision, at), False
     from ..composite_quotes import live_snapshot
     from ..price_alert_evaluator import eligibility
     from ..storage import MarketDataset, RealtimeMapping
