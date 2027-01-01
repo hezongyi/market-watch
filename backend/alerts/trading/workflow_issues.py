@@ -237,7 +237,7 @@ def scan(db, acct, at):
         ).all()
     )
 
-    def observe(pid, subject, reason, *, command=None, since=None, deadline=None):
+    def observe(pid, subject, reason, *, command=None, since=None, deadline=None, quote_wait=False):
         identity = digest([pid, subject, reason])
         issue = dict(
             prior.get(identity)
@@ -275,8 +275,9 @@ def scan(db, acct, at):
                 signal_id=None,
                 status="pending" if send else "recorded",
                 payload=dict(
-                    title=TITLES[reason],
-                    message=f"计划 {pid[:8]} · 请核对原计划和券商记录。",
+                    title="值守等待行情更新" if quote_wait else TITLES[reason],
+                    message=(f"计划 {pid[:8]} · 报价过期，系统将自动重试。若已开市，请检查行情来源。"
+                             if quote_wait else f"计划 {pid[:8]} · 请核对原计划和券商记录。"),
                     severity="critical"
                     if reason in {"unknown", "missing_sl", "risk"}
                     else "warning",
@@ -413,6 +414,10 @@ def scan(db, acct, at):
             protection_notices(db, acct, w, specs, at)
         gap = w["watch_gap"]
         if w["interruption"]:
+            if (gap and gap["reason"] == "QUOTE_STALE" and w["interruption"] != "QUOTE_STALE"
+                    and w["interruption"] in RECOVERABLE):
+                # A later closure cannot explain a bridge or worker outage.
+                gap = dict(gap, reason=w["interruption"])
             if (not gap or gap.get("recovered_at") or
                     (gap["reason"] in RECOVERABLE and w["interruption"] not in RECOVERABLE)):
                 reason = gap["reason"] if gap and gap["reason"] not in RECOVERABLE else w["interruption"]
@@ -426,14 +431,18 @@ def scan(db, acct, at):
             (old_gap["reason"] in RECOVERABLE or old_gap["reason"] in {"PENDING_ENTRY", "BROKER_ACTION_BLOCKED", "CAPTURE_EVIDENCE_GAP"}) and w["group"] in ("watching", "ended")
         ):
             recovered[pid] = old_gap
+        if (gap and gap["reason"] == "QUOTE_STALE" and not w["interruption"]
+                and w["reason_code"] == "MARKET_CLOSED" and w["group"] == "watching"):
+            continue
         if touch and gap and gap["reason"] in RECOVERABLE:
             touch_groups[touch_fault(gap["reason"])][pid] = dict(w, watch_gap=gap)
             if phase in {"unstable", "recovering", "reconnecting"}:
                 continue
         if not acct.enabled and not gap:
             continue
-        if phase in {"unstable", "recovering", "interrupted"} and gap and gap["reason"] in RECOVERABLE:
-            observe(pid, pid, "offline", since=gap["since"])
+        if phase in {"unstable", "recovering", "reconnecting"} and gap and gap["reason"] in RECOVERABLE:
+            observe(pid, pid, "offline", since=gap["since"],
+                    quote_wait=w["interruption"] in {"QUOTE_STALE", "FX_QUOTE_STALE"})
             continue
         if w["group"] != "processing" or phase in {"unknown", "renewal", "candidate", "start"}:
             continue

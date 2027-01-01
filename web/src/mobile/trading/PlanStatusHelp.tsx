@@ -162,7 +162,7 @@ export function useStatusExplanation({ plan, replay, cached }: { plan: Plan; rep
   const holding = w && w.positions > 0;
   const readOnly = w?.controls_enabled === false;
   const primary = w?.actions?.find((a) => a.action === w.primary_action);
-  const expiredChange = revision && (plan.spec.entry_deadline ?? draftDeadline(plan)) <= businessNow();
+  const expiredChange = revision && draftDeadline(plan) <= businessNow();
   const advice =
     key === "unknown" || key === "positionConflict" || key === "reconcile"
       ? action

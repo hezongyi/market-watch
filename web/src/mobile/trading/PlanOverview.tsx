@@ -1,3 +1,4 @@
+import { ruleValues } from "./PlanAdjustment";
 import { stopSummary } from "./StopFields";
 import {ruleLabels} from "./planStatus";
 import { useState, type CSSProperties } from "react";
@@ -49,8 +50,8 @@ function describe(rule:RuleFact,plan:Plan) {
   if(i.sl_policy==="entry_break_even_v1")return "移至保本";
   return rule.label;
 }
-function targetR(rule:RuleFact,plan:Plan) {
-  const c=plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
+export function targetR(rule:RuleFact,plan:Plan) {
+  const c=plan.workflow?.next?.find(n=>n.step_id===rule.step_id)?.condition ?? plan.approved_spec?.steps.find(s=>s.id===rule.step_id)?.condition;
   return c?.source==="mt4_r_v1"&&c.kind==="at_or_above"?Number(c.threshold):0;
 }
 type Navigate = (page: PlanPage, query?: URLSearchParams) => void;
@@ -149,6 +150,22 @@ export function PlanDetailLinks({version,navigate}:{version:number;navigate:Prop
   </section>;
 }
 
+function pendingChanges(plan:Plan, module:string) {
+  if (!plan.approved_spec || plan.approved_version===plan.version ||
+      (plan.workflow && !plan.workflow.candidate_version)) return [];
+  const belongs=(s:Plan["spec"]["steps"][number])=>(s.defensive?"protection":s.module)===module;
+  const old=new Set(plan.approved_spec.steps.filter(belongs));
+  const changes:string[]=[];
+  const text=(s:Plan["spec"]["steps"][number])=>ruleValues(s).map(([,v])=>v).filter(Boolean).join(" · ");
+  for(const step of plan.spec.steps.filter(belongs)){
+    const prior=[...old].find(s=>s.id===step.id || (s.rule_id && s.rule_id===step.rule_id));
+    if(prior)old.delete(prior);
+    if(!prior || text(prior)!==text(step))changes.push((prior?"修改":"新增")+" · "+text(step));
+  }
+  for(const removed of old)changes.push("移除 · "+text(removed));
+  return changes;
+}
+
 export default function PlanOverview({watchHero,cached,plan,currency,navigate,onAdd,disabled,rulesOnly}:Props) {
   const orders=plan.broker_review!.orders;
   const [selected,select]=useState("");
@@ -233,11 +250,16 @@ export default function PlanOverview({watchHero,cached,plan,currency,navigate,on
         const hint = originalGuard ? [
           "原成交柱保护 · "+originalGuard.timeframe, rule && originalGuardStatus(originalGuard.status), ruleHint,
         ].filter(Boolean).join(" · ") : ruleHint;
+        const changes = key==="protection"||key==="exit" ? pendingChanges(plan,key) : [];
         return <div className="rule" key={key}>
           <button className="row" type="button" data-tone={entry||["succeeded","completed"].includes(rule?.state)?"done":rule?.state} onClick={openRule}>
             <Icon size={19}/><span><b>{title}</b>{hint&&<small>{hint}</small>}</span>
             <span className="rowVal">{entry?sourceLabel:takeProfit?"固定止盈":fixed?"固定止损":rule?status(rule):originalGuard?originalGuardStatus(originalGuard.status):scaleLabels.length?(scaleLabels.length===1?scaleLabels[0]:"查看各规则"):"未设置"}</span><ChevronRight size={16}/>
           </button>
+          {!!changes.length && <div className="plan-rule-changes">
+            <b>计划 v{plan.version} 待批准</b>
+            {changes.map((text,i)=><div key={i}>{text}</div>)}
+          </div>}
         </div>;
       })}
     </section>

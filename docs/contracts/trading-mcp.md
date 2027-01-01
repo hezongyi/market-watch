@@ -207,6 +207,9 @@ until the evidence agrees. Chart period selection has no effect on the execution
 `trading_preview_plan` 返回候选 `digest`、生效版 `approved_version`、持仓结构与管理代次、`steps`、`removed`、`immediate`、`issues`。可复验时返回 `review_digest`。只允许在登录手机会话通过 CSRF 校验后调用 `POST /api/trading/plans/{plan_id}/apply`。请求携带相同的 `plan_id`、`account_id`、`version`、`approved_version`、`digest`、`review_digest` 和 `idempotency_key`。同一请求重试取回原结果。版本过期或持仓、管理关系、即时动作变更时重新预览并交由用户确认。
 
 成交后可追加到价或 R 保护、减仓和退出。单仓换版要求唯一的原成交、可核实的初始保护和有效管理权。原始入场不会再次发送。捕捉计划仍沿用独立的成交柱保护逻辑。MCP 无批准工具。
+值守模式下，模拟账户原有的单票已成交 V2 计划可在原规则末尾追加正 R 倍数触发的保本、按原仓比例减仓和全部余仓退出。可保留管理期限，或在保留入场截止时间的同时改为管理至全部平仓。保存和应用均核对原成交链和管理权。保本最多一条。未批准的修改不影响原版执行。
+
+模拟账户已成交单仓的普通价格或 R 条件保护、平仓以及值守持仓的纯保本调整，在账户、持仓、合约等核验通过但交易报价暂不可用时，可以先批准规则。审阅返回 `deferred_levels` 列出等待行情的步骤，旧报价不产生即时动作。重新审阅时若执行影响变化，旧摘要失效。值守恢复时按当时可交易行情判断，可能立即触发，不补做休市期间的历史触价。直接修改券商止盈、市价操作和实盘不适用。模拟趋势挂单在确认休市且投影、预算、交易许可等均可核实时返回 `deferred_entry`，批准后开市重新核验再挂单。
 
 ### 市价组合计划
 
@@ -295,6 +298,9 @@ broker evidence establishes its disposition. A repeated receipt does not
 consume another ladder step.
 
 ### v2.5 值守摘要与控制边界
+
+- 挂单和持仓管理遇可自动恢复的行情、连接或检查中断时保持 watching。三分钟后进入 reconnecting 并按配置告警，单纯超时不转 processing。QUOTE_STALE 表示等待行情，只有明确的休市证据才显示 MARKET_CLOSED。休市可暂缓纯报价中断告警，恢复连接本身不证明规则已重新评估。
+- 未知回执、持仓冲突、保护失败或需要人工核对的中断仍优先处理。展示分组不改变批准版本、执行许可、报价时效和交易规则。
 
 - 使用 `trading_plan_summary` 按账户读取三组计数及计划摘要。续页原样传回 cursor，遇 CURSOR_CHANGED 从首屏重读。workflow 中的生效版、候选版、未决指令、余量和检查时间只用于解释，不构成授权。未知保护数量为 null。
 - `trading_plan_history` 默认排除作废，传 include_voided=true 可查看。ended 表示计划生命周期结束，last_close_at 表示关联成交最近平仓时刻。多计划引用同一成交时使用顶层净额和 realized_count，不相加各卡片金额。

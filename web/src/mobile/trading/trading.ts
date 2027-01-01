@@ -1,3 +1,4 @@
+import {TradingSnapshotStore} from "./tradingSnapshots";
 import { pendingSide } from "./opening";
 import { lastProfile, dropSnapshot, lastSnapshots, profileActive, readSnapshot, writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
@@ -246,6 +247,7 @@ export class TradingSession {
   }
 
   denyAccounts() {
+    this.snapshots.clear();
     this.cacheAllowed = false;
     this.accounts = [];
     this.preferred = "";
@@ -287,10 +289,12 @@ export class TradingSession {
       throw new Error("启动结果待核对，请再次点击以核对原请求");
     }
   }
-  constructor(readonly profile?: Profile, readonly transport=api, readonly client=trading) {}
+  readonly snapshots: TradingSnapshotStore;
+  constructor(readonly profile?: Profile, readonly transport=api, readonly client=trading) {this.snapshots=new TradingSnapshotStore(profile);}
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
   readonly planDetails = new Map<string, Plan>();
+  readonly planSummaries = new WeakSet<Plan>();
 
   async recoverAmendment(key: string) {
     if (!this.profile || this.pendingAmendments.has(key)) return this.pendingAmendments.get(key);
@@ -329,7 +333,6 @@ export class TradingSession {
   selected = "";
   readAt?: number;
   readonly events = new Map<string, { items: TradingEvent[]; next_cursor: string | null }>();
-  readonly histories = new Map<string, EquityHistory>();
 
   async restoreAccounts(active:()=>boolean) {
     if (!this.profile || !this.cacheAllowed) return false;
@@ -449,7 +452,7 @@ export function createTrading(api: typeof import("../../api").api,planWrite:type
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   openingContext:(account_id:string,symbol:string)=>api<import("./opening").OpeningContext>("/trading/opening-context",{account_id,symbol}),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {allocation?:string[];trend?:{line:string;offset:string;price:string;reference_end:number};fee_usd?:string;limiting_factor?:string;stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{deferred_entry?:boolean;opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {allocation?:string[];trend?:{line:string;offset:string;price:string;reference_end:number};fee_usd?:string;limiting_factor?:string;stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string, review?: Activation) =>
     planWrite("/trading/approve-entry", {review_token:review?.token,review_expires:review?.expires,control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
@@ -486,6 +489,7 @@ export type SplitBudget = { status:"estimated" | "awaiting_snapshot"; initial_ri
   account_risk_usd?:string; margin?:string; currency?:string };
 
 export type AmendmentReview = {
+  deferred_levels?:string[]; current_sl?:string;
   exit_queue?:{remaining_portions?:number|null;maximum:number;rules:{step_id:string;targets:number;ahead:number;commands:number;seconds:number;default_seconds:number;suggested_seconds:number;
     source:string;max_spread:string;max_deviation:string}[]};
   group_external?:boolean;

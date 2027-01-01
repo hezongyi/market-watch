@@ -1,4 +1,6 @@
 import { useTradingEnvironment } from "./environment";
+import {useTradingRead} from "./tradingSnapshots";
+
 import type {PlanHistory} from "./PlanHistoryPanel";
 import {money, price} from "./format";
 import { WatchCard } from "./WatchCard";
@@ -49,7 +51,7 @@ export default function TradingPlanList({
   const { api, now:businessNow } = useTradingEnvironment();
   const [filter,setFilter]=useState("");
   const rows = plans.map((plan) => {
-    const view = planPresentation(plan,businessNow());
+    const view = planPresentation(plan, stale || !online ? undefined : account,businessNow());
     return {
       plan,
       ...view,
@@ -66,19 +68,10 @@ export default function TradingPlanList({
   });
   const historyAccount=account?.watch_v1 && rows.some(r=>r.group==="ended"&&r.key==="closed") ? account.id : "";
   const historyKey=JSON.stringify([historyAccount,rows.filter(r=>r.group==="ended").map(r=>r.plan.id)]);
-  const [history,setHistory]=useState<{key:string;items:PlanHistory[]}>();
-  useEffect(()=>{
-    if(!historyAccount||!online)return;
-    const controller=new AbortController();
-    const params=new URLSearchParams({account_id:historyAccount,cursor:"0",limit:"100"});
-    void api<{items:PlanHistory[]}>("/trading/history/plans?"+params,undefined,controller.signal)
-      .then(page=>{
-        if(!controller.signal.aborted)setHistory({key:historyKey,items:page.items});
-      }).catch(()=>{
-        if(!controller.signal.aborted)logTradingReadFailure("计划复盘","已结束计划净盈亏待核实");
-      });
-    return ()=>controller.abort();
-  },[historyAccount,historyKey,refresh,online]);
+  const params=new URLSearchParams({account_id:historyAccount,cursor:"0",limit:"100"});
+  const path="/trading/history/plans?"+params;
+  const {value:history}=useTradingRead(path,!!historyAccount&&online,historyKey+refresh,
+    signal=>api<{items:PlanHistory[]}>(path,undefined,signal),e=>logTradingReadFailure("计划复盘",e));
   const invalid = rows.some(
     (row) => row.plan.workflow && !["processing", "watching", "ended"].includes(row.plan.workflow.group),
   );
@@ -106,10 +99,10 @@ export default function TradingPlanList({
       const step = spec.steps.find((s) => s.intent.action === "open") || spec.steps[0];
       const side = step?.intent.order_type?.split("_")[0];
       const frame = step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe;
-      const compact=account?.watch_v1 && ["fixed_stop","managed","pending"].includes(row.key) && group==="watch" && !!p.workflow?.watch_orders?.length &&
+      const compact=account?.watch_v1 && ["fixed_stop","managed","atCost","pending"].includes(row.key) && group==="watch" && !!p.workflow?.watch_orders?.length &&
         !p.workflow.position_conflict && !p.workflow.reconnecting;
       const closed=account?.watch_v1 && group==="ended" && row.key==="closed";
-      const record=closed && history?.key===historyKey ? history.items?.find(item=>item.plan_id===p.id) : undefined;
+      const record=closed && history ? history.items?.find(item=>item.plan_id===p.id) : undefined;
       const validRecord=record && !record.voided && record.orders?.every(o=>o.account_id===account?.id) ? record : undefined;
       const net=validRecord?.net_complete ? validRecord.net : null;
       const dated=account?.watch_v1 && (group==="watch"||group==="ended");
@@ -138,10 +131,11 @@ export default function TradingPlanList({
           {p.workflow?.minute_backlog && <span className="plan-supplement">{minuteWarning(p.workflow)}</span>}
           {progress&&!(account?.watch_v1&&group==="ended")&&(!compact||Number(progress.unsent)>0||Number(progress.rejected)>0||Number(progress.unknown)>0||Number(p.workflow?.in_flight_lots)>0)&&<span className="plan-supplement">{p.workflow?.reconnecting||p.workflow?.freshness==="stale"?"上次核实 · ":""}已成 {price(progress.filled)} 手 · 已挂 {price(progress.pending)} 手 · 未派发 {price(progress.unsent)} 手</span>}
           {revision && <span>{revision}</span>}
-          {((!closed&&!compact&&row.volume) || row.note) && (
-            <span className="plan-supplement">{[!compact&&row.volume, row.note].filter(Boolean).join(" · ")}</span>
+          {((!closed&&!compact&&row.volume) || row.note || (!dated && row.market)) && (
+            <span className="plan-supplement">{[!compact&&row.volume, row.note, !dated&&row.market].filter(Boolean).join(" · ")}</span>
           )}
           {dated&&<span className="watch-dates">
+            {row.market && <span>{row.market}</span>}
             <PlanTime at={p.workflow?.created_at} label="创建时间"/>
             {group==="ended"&&<PlanTime at={row.at} label="结束时间"/>}
           </span>}

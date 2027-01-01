@@ -1,4 +1,5 @@
 import { useTradingEnvironment } from "./environment";
+import {useTradingSnapshot} from "./tradingSnapshots";
 import { useEffect, useState } from "react";
 import { ChartCandlestick } from "lucide-react";
 import { Button } from "../components/ui/button";
@@ -37,8 +38,10 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
   const active = useOverlayActive();
   const trade = p.trade,
     chart = trade?.chart;
+  const replayKey=trade&&chart?.revision_id?JSON.stringify(["replay-chart",trade.account_id,chart.symbol,chart.revision_id,chart.open_ms,chart.close_ms]):"";
+  const {value:replay,store}=useTradingSnapshot<{bars:PlanBar[];source:CaptureSource}>(replayKey);
   const opened = !trade && p.ticket ? p.levels.find((l) => l.at)?.at : undefined;
-  const live = useEntryBars(trade ? undefined : p.source, "H4", opened, p.online);
+  const live = useEntryBars(trade ? undefined : p.source, "H4", opened, p.online, {snapshot:!!p.ticket});
   useEffect(() => {
     if (!trade && live.bars?.length && p.source) setData({ bars: live.bars, source: p.source });
   }, [live.bars, !!trade]);
@@ -76,7 +79,7 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
       }
       if (!signal.aborted) {
         if (!bars.length) error("没有对应的已收盘 K 线");
-        else setData({ bars, source });
+        else {store?.put(replayKey,{bars,source},"chart");setData({ bars, source });}
       }
     }
     void fetchBars().catch(() => {
@@ -94,6 +97,11 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
     active,
   ]);
   const problem = live.empty ? "暂无已确认 K 线" : live.failed ? "行情读取失败" : failure;
+  const preview=!trade && !live.bars?.length && live.previous?.length && p.source;
+  if(!data&&replay)return <TradeChartPage {...p} frame="H4" bars={replay.bars} source={replay.source}
+    online={false} apply={undefined} actions={undefined} close={close} caption="上次记录" />;
+  if(preview)return <TradeChartPage {...p} frame="H4" bars={live.previous!} source={preview}
+    online={false} apply={undefined} actions={undefined} close={close} caption="上次记录" />;
   if (!data)
     return (
       <div role="status" className="trade-load">

@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';base-uri 'none';form-action 'none'"
+  />
+  <title>计划详情 · 下一步｜Market Watch</title>
+  <meta name="robots" content="noindex,nofollow" /><link rel="icon" href="data:," />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      font:
+        14px/1.44 system-ui,
+        "PingFang SC",
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    :root.large {
+      font-size: 21px;
+    }
+    body {
+      --blue: var(--accent);
+      --green: var(--up);
+      --sub: var(--muted);
+      --bg: #101317;
+      --surface: #191e25;
+      --text: #edf1f8;
+      --muted: #a1adbf;
+      --accent: #91b5ff;
+      --line: #2c3440;
+      --up: #48dab7;
+      --down: #ff8189;
+      --gold: #edc17d;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      color-scheme: dark;
+    }
+    body.light {
+      --bg: #f5f7fb;
+      --surface: #fff;
+      --text: #182233;
+      --muted: #596779;
+      --accent: #305fc8;
+      --line: #dbe1ed;
+      --up: #00856e;
+      --down: #c23247;
+      --gold: #90510b;
+      color-scheme: light;
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      background: none;
+      cursor: pointer;
+      min-width: 0;
+      padding: 0;
+      border: 0;
+    }
+    button:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    button:active {
+      opacity: 0.8;
+    }
+    header,
+    .tools,
+    nav,
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    main {
+      max-width: 905px;
+      padding: 0 24px 24px;
+      margin: auto;
+    }
+    header {
+      font-size: 15px;
+      min-height: 66px;
+      border-bottom: 1px solid var(--line);
+    }
+    .tools {
+      gap: 4px;
+    }
+    .tools button,
+    .close {
+      border-radius: 9px;
+      font-size: 13px;
+      padding: 8px 10px;
+      color: var(--accent);
+    }
+    .tools button:hover,
+    .close:hover,
+    nav button:hover {
+      background: var(--surface);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 230px 1fr;
+      gap: 6%;
+      padding-top: 28px;
+    }
+    aside {
+      max-height: calc(100dvh - 123px);
+      overflow: auto;
+      scrollbar-width: thin;
+      padding-right: 12px;
+    }
+    aside small {
+      display: block;
+      margin: 15px 10px 5px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    aside small:first-child {
+      margin-top: 0;
+    }
+    aside button {
+      display: block;
+      text-align: start;
+      border-radius: 10px;
+      color: var(--muted);
+      font-size: 14px;
+      padding: 9px 12px;
+      width: 100%;
+    }
+    aside i {
+      font-style: normal;
+      opacity: 0.72;
+      margin-right: 12px;
+      font-size: 12px;
+    }
+    aside [aria-current="true"],
+    aside button:hover {
+      background: var(--surface);
+      color: var(--accent);
+    }
+    article {
+      max-width: 383px;
+      width: 100%;
+      margin: 6px auto 0;
+      min-width: 0;
+    }
+    .context {
+      margin: 0 3px 15px;
+    }
+    .context {
+      text-wrap: balance;
+    }
+    .context strong {
+      font-size: 1.29rem;
+      letter-spacing: 0.02em;
+    }
+    .context .dir {
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    .context .period {
+      font-weight: 650;
+      font-size: 1.04rem;
+    }
+    .context small {
+      display: block;
+      color: var(--muted);
+      font-size: 0.87rem;
+      margin-top: 3px;
+    }
+    .green {
+      color: var(--up);
+    }
+    .red {
+      color: var(--down);
+    }
+    .blue {
+      color: var(--accent);
+    }
+    .gold {
+      color: var(--gold);
+    }
+    .sub {
+      color: var(--muted);
+    }
+    nav {
+      display: none;
+    }
+    select {
+      flex: 1;
+      padding: 8px;
+      border: 0;
+      font-size: 14px;
+      text-align: center;
+      border-radius: 8px;
+    }
+    select option {
+      background: var(--surface);
+    }
+    nav button {
+      display: grid;
+      place-items: center;
+      width: 42px;
+      height: 40px;
+      color: var(--accent);
+      border-radius: 9px;
+    }
+    .caption {
+      padding: 15px 3px;
+      font-size: 13px;
+      line-height: 1.75;
+      color: var(--muted);
+    }
+    .caption b {
+      display: block;
+      color: var(--text);
+      margin-bottom: 3px;
+    }
+    .foot {
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+    }
+    dialog {
+      border-radius: 18px;
+      max-height: 92dvh;
+      overflow: auto;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--line);
+      padding: 16px;
+      width: min(94vw, 500px);
+    }
+    dialog h2 {
+      margin: 0;
+      font-size: 1.08rem;
+    }
+    dialog p {
+      font-size: 0.94rem;
+    }
+    dialog.zoom {
+      width: min(97vw, 780px);
+      padding: 10px;
+    }
+    dialog::backdrop {
+      background: #010611a8;
+      backdrop-filter: blur(4px);
+    }
+    dialog .line {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 4px 12px;
+      border-top: 1px solid var(--line);
+      padding: 10px 0;
+      font-size: 0.91em;
+    }
+    dialog small,
+    dialog .line span {
+      color: var(--muted);
+    }
+    .empty {
+      text-align: center;
+      padding: 35px 0;
+      color: var(--muted);
+    }
+    /* shared */
+    .plan-sheet .oms-overview {
+      .action .kicker {
+        color: var(--tone);
+      }
+      .pulse {
+        background: var(--tone);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--tone) 11%, transparent);
+      }
+      .focusTitle {
+        line-height: 1.36;
+        text-wrap: balance;
+      }
+      .focusTitle svg,
+      .metrics svg {
+        flex: none;
+        color: var(--muted);
+      }
+      .focus .condition + .condition {
+        margin-top: 4px;
+      }
+      .focus .condition.multi {
+        justify-content: space-between;
+      }
+      .chart:not([data-slot]) {
+        width: 100%;
+        display: block;
+        padding: 0 14px 14px;
+      }
+      .chart-meta {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 0.84em;
+        color: var(--muted);
+        margin-bottom: 7px;
+      }
+      .chart-meta svg:last-child {
+        margin-left: auto;
+      }
+      button.metrics:not([data-slot]) {
+        align-items: center;
+      }
+      .metrics strong {
+        font-size: 0.98em;
+      }
+      .metrics small {
+        font-size: 0.85em;
+      }
+      @container (max-width:22em) {
+        .metrics strong {
+          font-size: 0.9em;
+        }
+        button.metrics:not([data-slot]) {
+          padding-inline: 10px;
+          gap: 4px;
+        }
+        .focusTitle {
+          font-size: 1.5em;
+        }
+      }
+      @container (max-width:18em) {
+        button.metrics:not([data-slot]) {
+          grid-template-columns: 1.25fr 1fr auto;
+          gap: 9px;
+        }
+        .metrics span:nth-child(3) {
+          grid-column: 1/3;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+        }
+        .metrics svg {
+          grid-column: 3;
+          grid-row: 1/3;
+        }
+        .focusTitle {
+          font-size: 1.25em;
+        }
+      }
+    }
+    .entry-plot g:not([data-level]) text {
+      paint-order: stroke;
+      stroke: var(--paper);
+      stroke-width: 3px;
+      stroke-linejoin: round;
+    }
+    .entry-plot {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+    dialog .entry-plot {
+      margin: 12px 0;
+    }
+    @media (max-width: 730px) {
+      main {
+        padding: 0 15px 20px;
+      }
+      header {
+        min-height: 46px;
+        font-size: 13px;
+        color: var(--muted);
+        border: 0;
+      }
+      .tools {
+        gap: 0;
+      }
+      .tools button {
+        padding: 9px;
+      }
+      .layout {
+        display: block;
+        padding-top: 6px;
+      }
+      article {
+        max-width: 450px;
+        margin-top: 0;
+      }
+      aside,
+      .caption b {
+        display: none;
+      }
+      nav {
+        display: flex;
+        margin-top: 18px;
+        border-block: 1px solid var(--line);
+        padding-block: 3px;
+      }
+    }
+    @media (max-width: 350px) {
+      main {
+        padding-inline: 11px;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <b>计划详情 · 卡片预览</b>
+      <div class="tools"><button id="size">大字</button><button id="theme">浅色</button></div>
+    </header>
+    <div class="layout">
+      <aside></aside>
+      <article class="plan-sheet">
+        <div class="context"></div>
+        <div class="oms-overview"><section class="hero card" aria-live="polite"></section></div>
+        <nav>
+          <button id="prev" aria-label="上一个场景"></button
+          ><select aria-label="选择场景"></select
+          ><button id="next" aria-label="下一个场景"></button>
+        </nav>
+        <div class="caption"></div>
+        <div class="foot">虚构计划与行情 · 可点击动作、图表和持仓</div>
+      </article>
+    </div>
+  </main>
+  <dialog>
+    <div class="row">
+      <h2></h2>
+      <button class="close">关闭</button>
+    </div>
+    <section></section>
+  </dialog>
+  <!-- charts -->
+  <script>
+    const $ = (s) => document.querySelector(s),
+      fmt = (n) => n.toFixed(5),
+      lot = (n) => (n / 100).toFixed(2),
+      num = (n) => String(n).padStart(2, "0");
+    const scenes = /* fixtures */ [];
+    let s, index;
+    const dialog = $("dialog");
+    const icon = (path, size = 17) =>
+      '<svg width="' +
+      size +
+      '" height="' +
+      size +
+      '" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="' +
+      path +
+      '"/></svg>';
+    const chevron = icon("m9 6 6 6-6 6", 19);
+    const candle = icon("M6 3v3m0 10v4M3 6h6v10H3zM17 4v6m0 7v4m-3-11h6v7h-6z", 15);
+    const expand = icon("M15 3h6v6M21 3l-7 7M9 21H3v-6m0 6 7-7", 15);
+    const lineRow = (str) =>
+      '<div class="line">' +
+      str
+        .split("|")
+        .map((t, i) => (i ? "<b>" + t + "</b>" : "<span>" + t + "</span>"))
+        .join("") +
+      "</div>";
+    function metrics() {
+      const profit = s.qty ? ((s.ask ?? s.q) - s.entry) * (s.dir === "空" ? -1 : 1) * s.qty * 1000 : 0;
+      const pnl = (profit > 0 ? "+" : "") + profit.toFixed(2);
+      const data = s.flat
+        ? [
+            ["剩余持仓", "0 手"],
+            ["累计平仓", "0.10 手"],
+            ["盈亏 · USD", "+40.00", "green"],
+          ]
+        : s.qty
+          ? [
+              [s.unknown || s.stale ? "上次持仓" : "管理持仓", s.n + " 笔 · " + lot(s.qty) + " 手"],
+              [s.gap ? "保护覆盖" : "有效止损", s.gap ? "2 / 3 笔" : s.split ? "分层查看" : fmt(s.sl)],
+              [
+                (s.stale || s.unknown ? "上次" : "浮盈亏") + " · " + (s.sym === "USDCAD" ? "CAD" : "USD"),
+                pnl,
+                profit > 0 ? "green" : "red",
+              ],
+            ]
+          : [
+              [
+                s.waiting ? "挂单回执" : s.before ? "券商挂单" : s.unknown ? "上次挂单" : "管理挂单",
+                s.waiting ? "待确认" : s.pending ? s.pn + " 票 · " + lot(s.pending) + " 手" : "0 手",
+              ],
+              [s.before ? "计划止损" : "初始止损", fmt(s.sl)],
+              ["管理持仓", "0 手"],
+            ];
+      return (
+        data
+          .map(
+            ([k, v, c]) =>
+              "<span><small>" + k + '</small><strong class="' + (c || "") + '">' + v + "</strong></span>",
+          )
+          .join("") + icon("m9 6 6 6-6 6", 15)
+      );
+    }
+    function chartLabel() {
+      return (
+        s.frame +
+        " · " +
+        (s.flat ? "成交回看" : s.stale ? "上次 " + s.side : s.side) +
+        (s.trend ? " · 趋势线" : s.gap ? " · 止损仅覆盖 2 笔" : "")
+      );
+    }
+    function graph(zoom = false) {
+      return $("#plot-" + s.id + (zoom ? "-zoom" : "")).innerHTML;
+    }
+    function condition(str) {
+      const [a, b] = str.split("|");
+      const main = a.replace(/\d\.\d{5}/g, (v) => "<b>" + v + "</b>");
+      const multi = s.lines.length > 1 && s.lines.every((l) => l.includes("|"));
+      return (
+        '<span class="muted condition' +
+        (multi ? " multi" : "") +
+        '"><span>' +
+        main +
+        "</span>" +
+        (b ? "<span>" + b + "</span>" : "") +
+        "</span>"
+      );
+    }
+    function render(i) {
+      index = (i + scenes.length) % scenes.length;
+      s = scenes[index];
+      history.replaceState(null, "", "#" + s.id);
+      $("select").value = s.id;
+      document.querySelectorAll("aside button").forEach((el, j) => el.setAttribute("aria-current", j === index));
+      const buy = s.dir === "多";
+      $(".context").innerHTML =
+        "<strong>" +
+        s.sym +
+        '</strong>  <span class="dir ' +
+        (buy ? "green" : "red") +
+        '">' +
+        (buy ? "↗ 多" : "↘ 空") +
+        '</span>  <span class="period">' +
+        s.frame +
+        "</span> " +
+        (s.trend ? "趋势线" : s.qty ? "持仓管理" : s.flat ? "计划复盘" : "触价入场") +
+        '<small>模拟 · v2　<span class="' +
+        (s.tag === "正在值守" ? "green" : s.tone) +
+        '">' +
+        s.tag +
+        "</span></small>";
+      const progress = s.r
+        ? '<span class="track" style="--progress:' +
+          (s.r / s.goal) * 100 +
+          '%"><span class="bar"></span><i class="point"></i>' +
+          (s.goal === 2 ? '<i class="tick" style="left:50%"></i>' : "") +
+          '</span><span class="scale"><span>入场 0R</span>' +
+          (s.goal === 2 ? "<span>1R 已保本</span>" : "") +
+          "<span>" +
+          s.goal +
+          "R 触发</span></span>"
+        : "";
+      const current = s.r
+        ? '当前 <b class="blue">' + s.r.toFixed(2) + "R</b>"
+        : s.flat
+          ? "复盘"
+          : s.unknown
+            ? "待确认"
+            : s.qty
+              ? s.stale
+                ? ""
+                : s.gap
+                  ? "保护不全"
+                  : s.split
+                    ? "2 组条件"
+                    : s.extra
+                      ? "加仓中"
+                      : s.pending
+                        ? "部分成交"
+                        : s.levels?.length > 1
+                          ? "2 项条件"
+                          : ""
+              : s.waiting
+                ? "已提交"
+                : s.before
+                  ? "尚无持仓"
+                  : s.pn + " 票挂单";
+      $(".card").innerHTML =
+        '<button class="action focus" style="--tone:var(--' +
+        s.tone +
+        ')"><span class="spread"><span class="kicker"><i class="pulse"></i>' +
+        s.state +
+        "</span><small>" +
+        current +
+        '</small></span><span class="focusTitle">' +
+        s.title +
+        chevron +
+        "</span>" +
+        s.lines.map(condition).join("") +
+        progress +
+        '</button><button class="chart" aria-label="放大计划图表"><span class="chart-meta">' +
+        candle +
+        chartLabel() +
+        expand +
+        '</span><span id="plot">' +
+        graph() +
+        '</span></button><button class="summary metrics">' +
+        metrics() +
+        "</button>";
+      $(".caption").innerHTML = "<b>" + num(index + 1) + " / " + scenes.length + "　" + s.name + "</b>" + s.why;
+      $(".action").onclick = () =>
+        show(
+          "计划执行依据",
+          s.lines.map(lineRow).join("") +
+            "<p>" +
+            s.why +
+            "</p>" +
+            (s.r ? "<p>入场 1.10000 · 初始止损 1.10200<br>1R = 20 个标准点</p>" : ""),
+        );
+      $(".summary").onclick = ledger;
+      $(".chart").onclick = () => show(s.sym + " · " + chartLabel(), "", true);
+    }
+    function show(title, content, zoom = false) {
+      dialog.classList.toggle("zoom", zoom);
+      $("dialog h2").innerHTML = title;
+      $("dialog section").innerHTML = zoom
+        ? graph(true) +
+          "<small>虚构行情 · " +
+          (s.q ? "最近报价 " + fmt(s.q) : "暂无报价") +
+          "</small><p>" +
+          s.why +
+          "</p>"
+        : content;
+      dialog.showModal();
+    }
+    function ledger() {
+      let content = s.unknown || s.stale ? "<p>以下为上次核实记录</p>" : "";
+      if (s.qty) {
+        content += "<p>管理持仓 · " + s.n + " 笔 · " + lot(s.qty) + " 手</p>";
+        const rows = s.n === 3 ? [3, 3, 4] : s.n === 2 ? [1, 2] : [4];
+        rows.forEach((v, i) => {
+          content += lineRow(
+            lot(v) +
+              " 手 · " +
+              fmt(s.split && i === 2 ? 1.0995 : s.entry) +
+              "|" +
+              (s.gap && i === 2 ? "未设置止损" : "止损 " + fmt(s.split ? (i === 2 ? 1.102 : 1.1025) : s.sl)),
+          );
+        });
+      }
+      if (s.pending)
+        content +=
+          "<p>券商挂单 · " +
+          s.pn +
+          " 票 · " +
+          lot(s.pending) +
+          " 手</p>" +
+          (s.extra ? [1, 1, 1] : s.pn === 1 ? [2] : [1, 2, 2])
+            .map((v) => lineRow(lot(v) + " 手 · " + fmt(s.order) + "|止损 " + fmt(s.sl)))
+            .join("");
+      if (!s.qty && !s.pending) content += "<p>" + s.why + "</p>";
+      show("计划总量", content + "<small>虚构样例 · 盈亏未计费用</small>");
+    }
+    let last = "";
+    scenes.forEach((a, i) => {
+      if (a.group !== last) {
+        last = a.group;
+        $("aside").insertAdjacentHTML("beforeend", "<small>" + last + "</small>");
+      }
+      const btn = document.createElement("button");
+      btn.innerHTML = "<i>" + num(i + 1) + "</i>" + a.name;
+      btn.onclick = () => render(i);
+      $("aside").append(btn);
+      $("select").add(new Option(num(i + 1) + " / " + scenes.length + "　" + a.name, a.id));
+    });
+    $(".close").onclick = () => dialog.close();
+    dialog.onclick = (e) => {
+      if (e.target === dialog) dialog.close();
+    };
+    $("#theme").onclick = () => {
+      $("#theme").textContent = document.body.classList.toggle("light") ? "深色" : "浅色";
+    };
+    $("#size").onclick = () => {
+      $("#size").textContent = document.documentElement.classList.toggle("large") ? "标准" : "大字";
+    };
+    $("#prev").innerHTML = icon("m15 6-6 6 6 6", 20);
+    $("#next").innerHTML = chevron;
+    $("#prev").onclick = () => render(index - 1);
+    $("#next").onclick = () => render(index + 1);
+    $("select").onchange = (e) => render(e.target.selectedIndex);
+    function init() {
+      render(
+        Math.max(
+          0,
+          scenes.findIndex((a) => a.id === location.hash.slice(1)),
+        ),
+      );
+    }
+    window.onhashchange = () => {
+      dialog.close();
+      init();
+    };
+    init();
+  </script>
+</html>

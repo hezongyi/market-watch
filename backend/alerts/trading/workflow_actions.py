@@ -65,7 +65,7 @@ def reviewed_terms(acct, result):
     first = result["steps"][0]
     keys = ("price", "trend", "stop", "tp", "lots", "allocation", "worst_risk",
             "fee_basis", "fee_usd", "ticket_fees", "account_risk", "available")
-    return digest([result["digest"], {k: first.get(k) for k in keys}])
+    return digest([result["digest"], {k: first.get(k) for k in keys}, bool(result.get("deferred_entry"))])
 
 
 def preview(db, acct, row, ctx):

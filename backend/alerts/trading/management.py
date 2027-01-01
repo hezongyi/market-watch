@@ -674,12 +674,16 @@ def tick(db, acct):
                     continue
             elif step.condition.kind in {"at_or_above", "at_or_below"}:
                 from .position_watch import level_observation
+                from .entry_session import management_wait
 
                 quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
                 if not quote or not 0 <= now_ms() - quote["observed_at"] <= 15000:
                     waiting = "QUOTE_STALE"
                     continue
                 try:
+                    if management_wait(acct, step, at):
+                        waiting = "MARKET_CLOSED"
+                        continue
                     if step.module == "add" and now_ms() >= spec.add_deadline:
                         continue
                     original = position_origin(db, acct, plan.id, plan.approved_version,

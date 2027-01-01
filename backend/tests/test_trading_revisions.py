@@ -383,3 +383,39 @@ def test_plan_timeline_exposes_protection_decision_without_private_payload(datab
         result=service.plan_view(db,db.get(m.Plan,request.plan_id))
         assert [e["payload"] for e in result["timeline"] if e["kind"]=="capture_protection_noop"]==[facts]
     terminal.close()
+
+
+def test_watch_filled_append_only(database, account_id, tmp_path, monkeypatch):
+    from alerts.config import settings
+
+    terminal = MockTerminal(tmp_path / "broker.db", snapshot().model_dump())
+    q = open_once(database, account_id, terminal)
+    with database.begin() as db:
+        acct = service.account(db, account_id)
+        service.apply_plan(db, acct, q)
+        for name in ("oms_watch_accounts", "oms_touch_accounts"):
+            monkeypatch.setattr(settings, name, frozenset({acct.id}))
+        plan = db.get(m.Plan, q.plan_id)
+        candidate = deepcopy(db.get(m.Revision, (plan.id, 2)).spec)
+        last = steps()[3]
+        last["id"] = "final"
+        last["condition"]["threshold"] = "4"
+        last["intent"].pop("original_fraction")
+        last["intent"]["close_remaining"] = True
+        candidate["steps"].append(last)
+
+        def save(body):
+            return service.save_plan(db, acct, s.SavePlan(account_id=acct.id, plan_id=plan.id,
+                expected_version=2, idempotency_key="append", spec=body))
+
+        with pytest.raises(CapabilityError) as exc:
+            save(dict(candidate, max_account_risk_usd="500"))
+        assert exc.value.code == "WATCH_POLICY"
+        saved = save(candidate)
+        review = service.preview(db, acct, plan)
+        assert not review["issues"]
+        service.apply_plan(db, acct, q.model_copy(update=dict(version=3, approved_version=2,
+            digest=saved["digest"], review_digest=review["review_digest"])))
+        assert plan.approved_version == 3
+        assert len(list(db.scalars(select(m.Command)))) == 1
+    terminal.close()

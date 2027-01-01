@@ -11,6 +11,8 @@ export function money(value?: string): string {
 
 export function price(value?: string): string {
   if (value == null) return "尚未同步";
+  // Decimal subtraction can encode a fully closed position as 0E-10.
+  if (/^-?0(?:\.0+)?[Ee][+-]?\d+$/.test(value)) return "0";
   // Remove padding beyond the broker's meaningful digits without rounding an
   // executable price or converting it to a binary floating-point number.
   return /^-?\d+(\.\d+)?$/.test(value) ? value.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : "未知";

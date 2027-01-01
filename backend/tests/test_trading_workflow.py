@@ -834,7 +834,9 @@ def test_watch_recovers_after_fresh_check(database, monkeypatch, reason):
         assert scan()["phase"] == "recovering"
         at += 100
         supervision.record(db, plan, reason="MARKET_CLOSED")
-        assert scan()["phase"] == "recovering"
+        waiting = scan()
+        assert waiting["phase"] == ("observing" if reason == "QUOTE_STALE" else "recovering")
+        assert waiting["watch_gap"]["reason"] == reason
         at += 100
         supervision.record(db, plan)
         assert scan()["group"] == "watching"
@@ -942,15 +944,15 @@ def test_broker_reconnect_does_not_create_review(database, monkeypatch, outage_m
         result = scan(False)
         if outage_ms < 300000:
             assert result["phase"] == ("unstable" if outage_ms < 30000 else
-                                       "recovering" if outage_ms < 180000 else "interrupted")
-            assert result["group"] == ("watching" if outage_ms < 180000 else "processing")
+                                       "recovering" if outage_ms < 180000 else "reconnecting")
+            assert result["group"] == "watching"
         at += 10
         supervision.record(db, plan)
         if outage_ms >= 300000:
             assert scan(True)["reason_code"] == "MANAGEMENT_DUE"
             assert scan(True)["group"] == "processing"
             return
-        assert scan(True)["phase"] == ("interrupted" if outage_ms >= 180000 else "recovering")
+        assert scan(True)["phase"] == ("reconnecting" if outage_ms >= 180000 else "recovering")
         at += 6000
         supervision.record(db, plan)
         result = scan(True)
@@ -1007,14 +1009,14 @@ def test_flapping_before_evaluation_keeps_original_outage(database):
 
         assert scan(0, False)["phase"] == "unstable"
         assert scan(170000, True)["phase"] == "recovering"
-        assert scan(180000, False)["phase"] == "interrupted"
-        assert scan(190000, True)["group"] == "processing"
+        assert scan(180000, False)["phase"] == "reconnecting"
+        assert scan(190000, True)["group"] == "watching"
         assert scan(200000, False)["watch_gap"]["since"] == start
         assert db.query(Notification).count() == 1
         assert db.query(m.Command).count() == 0
 
 
-def test_old_snapshot_and_missing_inspector_do_not_hide_failure(database):
+def test_old_snapshot_and_missing_inspector_keep_reconnecting(database):
     from alerts.storage import now_ms
 
     with database.begin() as db:
@@ -1022,10 +1024,10 @@ def test_old_snapshot_and_missing_inspector_do_not_hide_failure(database):
         at = now_ms()
         plan = db.query(m.Plan).filter_by(state="active").one()
         acct.observed_at = at - 300000
-        assert workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]["group"] == "processing"
+        assert workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]["phase"] == "reconnecting"
         acct.observed_at = at
         acct.snapshot = dict(acct.snapshot, broker_online=False)
-        assert workflow.read(db, acct, plan.id)[0]["workflow"]["group"] == "processing"
+        assert workflow.read(db, acct, plan.id)[0]["workflow"]["phase"] == "reconnecting"
 
 
 def test_system_pause_with_position_requires_attention():
@@ -1033,3 +1035,35 @@ def test_system_pause_with_position_requires_attention():
     spec = {"steps": [{"module": "exit"}]}
     assert workflow.classify(plan, spec, [], [], [1], False, False)[0] == "processing"
     assert workflow.classify(plan, spec, [], [], [1], False, False, manual_pause=True)[0] == "watching"
+
+
+def test_quote_alert_and_later_bridge_gap_survive_session_change(database, monkeypatch):
+    from alerts.storage import Notification, now_ms
+    from alerts.trading import supervision, workflow_issues
+
+    with database.begin() as db:
+        acct = seed(db, 2)
+        plan = db.query(m.Plan).filter_by(state="active").one()
+        rev = db.get(m.Revision, (plan.id, 1))
+        rev.spec = dict(rev.spec, expires_at=None)
+        at = now_ms()
+        monkeypatch.setattr(supervision, "now_ms", lambda: at)
+
+        def scan(reason, online=True):
+            acct.observed_at = at
+            acct.snapshot = dict(acct.snapshot, captured_at=at, broker_online=online)
+            supervision.record(db, plan, reason=reason)
+            db.flush()
+            workflow_issues.scan(db, acct, at)
+            db.flush()
+            return workflow.read(db, acct, plan.id, sample=at)[0]["workflow"]
+
+        gap = scan("QUOTE_STALE")["watch_gap"]
+        at += 180001
+        assert scan("QUOTE_STALE")["group"] == "watching"
+        assert db.query(Notification).one().payload["title"] == "值守等待行情更新"
+        assert scan("MARKET_CLOSED", False)["watch_gap"]["reason"] == "BROKER_ONLINE"
+        result = scan("MARKET_CLOSED")
+        assert result["phase"] == "reconnecting"
+        assert result["watch_gap"]["since"] == gap["since"]
+        assert db.query(m.Command).count() == 0

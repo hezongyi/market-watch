@@ -1,5 +1,6 @@
 import PlanValidation from "./PlanValidation";
 import { useTradingEnvironment } from "./environment";
+import {useTradingSnapshot} from "./tradingSnapshots";
 import WatchReview, {type EntryQuote} from "./WatchReview";
 import {notificationStatus} from "./WatchCard";
 import {OrderParts} from "./OrderParts";
@@ -137,6 +138,8 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [choosingTemplate, setChoosingTemplate] = useState(!watch&&templateStart);
   const [editing, setEditing] = useState(!templateStart);
   const [discard, setDiscard] = useState(false);
+  const templateKey="templates:"+account.id;
+  const {value:previousTemplates}=useTradingSnapshot<Recipe[]>(templateKey,session.snapshots);
   const [templates, setTemplates] = useState<Recipe[]>();
   const [templateMessage, setTemplateMessage] = useState("");
   const [templateBusy, setTemplateBusy] = useState(false);
@@ -377,18 +380,21 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       const items:Recipe[]=[];
       let cursor:number|null=0;
       while(active && cursor!==null){
-        const page=await trading.templates(account.id,cursor);
+        const offset:number=cursor;
+        const page=await session.snapshots.request(templateKey+":"+offset,()=>trading.templates(account.id,offset));
         items.push(...page.items);
         cursor=page.next_cursor ?? null;
       }
       if(active){
+        session.snapshots.put(templateKey,items);
+        setTemplateBusy(false);
         setTemplates(items);
         setPickedTemplate(items.find(t=>availableTemplate(t)&&!templateNeedsBinding(t))?.template_id ?? items.find(availableTemplate)?.template_id ?? "");
       }
     })().catch(e => {
-      if (active) setTemplateMessage(errorMessage(e));
-    }).finally(() => {
-      if (active) setTemplateBusy(false);
+      if (!active) return;
+      setTemplateBusy(false);
+      setTemplateMessage(errorMessage(e));
     });
     return () => { active = false; };
   }, [choosingTemplate, templates, account.id, retryTemplates]);
@@ -952,6 +958,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       <TemplateEditor account={account} item={editTemplate} online={online} busy={busy} setBusy={setBusy} back={back}
         done={(saved,archive)=>{
           const remaining=(templates??[]).filter(t=>t.template_id!==saved.template_id);
+          session.snapshots.put(templateKey,archive?remaining:[saved,...remaining]);
           setTemplates(archive?remaining:[saved,...remaining]);
           if(!archive || pickedTemplate===saved.template_id)setPickedTemplate(archive?remaining[0]?.template_id??"":saved.template_id);
           setTemplateMessage("");setLibrary("manage");
@@ -960,7 +967,10 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     const manage=library==="manage";
     return layout(<div className="template-library">
       {templateMessage && <p role="alert" className="mobile-inline-error">{templateMessage}</p>}
-      {templateBusy ? <p role="status">正在读取模板…</p> : !templates ?
+      {templateBusy && previousTemplates?.length ? <div inert aria-label="上次模板">
+        <TemplateList items={manage?previousTemplates:previousTemplates.filter(availableTemplate)} manage={manage}
+          select={()=>{}} open={()=>{}} manual={()=>{}}/>
+      </div> : templateBusy ? <p role="status">正在读取模板…</p> : !templates ?
         <Button variant="outline" onClick={()=>retry(n=>n+1)}>重新读取</Button> :
         <TemplateList items={manage?templates:selectable} selected={selectedTemplate} manage={manage}
           open={item=>{
@@ -1039,9 +1049,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     phrase||(hasRecentQuote?"填写目标价，或手动选择挂单方式。":"暂无最新报价，请手动选择挂单方式。");
   const hasRules = entryEnabled || rules.length > 0 || !!scale;
   const scopeReady = !!symbol && !!side;
+  const allowRestingReview=account.identity.environment==="demo" && rolling && !hasRecentQuote &&
+    capability?.trade_allowed && !account.blockers.length && capability.gtc?.rolling;
   const watchError=!watch?"":!symbol||!side?"请选择品种和方向":gtcIssue||(!instrument||points.length!==2?"请核对趋势线锚点":
     !validDecimal(loss)||!validDecimal(risk)?"请填写允许亏损和账户风险上限":
-    !hasRecentQuote||!capability?.gtc?.can_submit?"等待新鲜报价及挂单许可":
+    !allowRestingReview&&(!hasRecentQuote||!capability?.gtc?.can_submit)?"等待新鲜报价及挂单许可":
     guard&&root?.trend&&(Number(guard.value)-Number(root.trend.price))*(side==="buy"?1:-1)<=0?"保本须在当前挂价的盈利方向":
     !validDecimal(sl)||!validParts(parts)||!allocation.length?"请核对固定止损、手数与份数":
     guard&&!validDecimal(guard.value??"")?"请填写保本触发价":showTp&&!validDecimal(tp)?"请填写固定止盈":

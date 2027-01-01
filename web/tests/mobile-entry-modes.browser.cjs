@@ -2229,6 +2229,8 @@ const server = http.createServer(async (req, res) => {
     await expect(editor.locator('.trading-account-name')).toHaveCount(0);
     await expect(editor).toContainText('只复制规则，不复制订单和执行记录');
     await expect(editor.getByRole('button', {name: /回落保护模板/})).toBeVisible();
+    await expect(editor.locator('[aria-label="上次模板"]')).toHaveCount(0);
+    await expect(editor.getByRole('button', {name: '使用模板'})).toBeEnabled();
     await expect(editor).toContainText('保护 · 1R 保本');
     await expect(editor).toContainText('平仓 · 未设置');
     await editor.getByRole('button', {name: /回落保护模板/}).click();

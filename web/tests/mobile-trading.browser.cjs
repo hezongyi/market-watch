@@ -696,7 +696,7 @@ const server = http.createServer(async (req, res) => {
  if (process.env.MOBILE_PLAN_UI_ONLY && url.pathname.startsWith('/api/trading/plans/'))
   return json([...account.plans, ...archived.plans].find(item=>item.id===url.pathname.split('/').at(-1)));
  if (url.pathname.startsWith('/api/trading/plans/')) {
-  if(statusDetailGate && url.pathname.endsWith('/plan-fixture')) await statusDetailGate;
+  if(statusDetailGate && /\/(plan-fixture|snapshot-fixture)$/.test(url.pathname)) await statusDetailGate;
   const item=account.plans.find(item=>item.id===url.pathname.split('/').at(-1));
   return url.searchParams.get('account_id')===account.id && item ? json({...item,account_id:account.id}) : json({detail:'Unknown plan on this account'},404);
  }
@@ -733,7 +733,7 @@ const server = http.createServer(async (req, res) => {
  if (url.pathname === '/api/advanced-charts/preferences') return json([]);
  if (url.pathname === '/api/advanced-charts/catalog') return json({});
  if (url.pathname === '/api/market-data/composites/'+chartId) return json({id:chartId,active_revision_id:'test',source:'composite',frames:['M1','M15','H1','D1'],status:'ready'});
- if (url.pathname === '/api/market-data/composites/'+chartId+'/chart') {
+ if (url.pathname === '/api/market-data/composites/'+chartId+'/chart' || (process.env.MOBILE_WATCH_R6 && /^\/api\/market-data\/composites\/(test|composite-fixture)\/chart$/.test(url.pathname))) {
   const hour=3600000, end=Math.floor(Date.now()/hour)*hour;
   return json({bars:Array.from({length:36},(_,i)=>({start:end-(36-i)*4*hour,end:end-(35-i)*4*hour,source_confirmed:true,time_closed:true,open:'1.10020',high:'1.10150',low:'1.09910',close:'1.10080'}))});
  }
@@ -947,7 +947,8 @@ const server = http.createServer(async (req, res) => {
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
-   await expect(dialog().locator('.watch-pending .oms-ticket-block')).toHaveCount(2);
+   await expect(dialog().locator('.plan-next-card')).toContainText('余挂 1 票 · 0.03 手');
+   await expect(dialog().locator('.plan-next-card .metrics')).toContainText('3 笔 · 0.10 手');
    await page.screenshot({path:path.join(out,'watch-partial.png')});
    await dialog().getByRole('button',{name:'查看挂单',exact:true}).click();
    await expect(dialog().locator('.plan-broker-orders')).toBeVisible();
@@ -984,6 +985,7 @@ const server = http.createServer(async (req, res) => {
    await page.screenshot({path:path.join(out,'watch-adjust.png')});
    assert.deepEqual(errors,[]);
    for(const pending of [false,true]){
+     account.observed_at=account.snapshot.captured_at=Date.now();
      const rows=pending?wf.watch_orders.slice(3):orders;
      active.workflow={...wf,phase:pending?'pending':'fixed_stop',positions:pending?0:3,
        pending:pending?1:0,watch_orders:rows,watch_verified_at:Date.now()};
@@ -995,16 +997,109 @@ const server = http.createServer(async (req, res) => {
      await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
      if(pending){
        await expect(dialog().getByRole('button',{name:'查看挂单',exact:true})).toBeVisible();
+       await expect(dialog().locator('.plan-next-card .focusTitle')).toHaveText('卖出 0.03 手');
+       await expect(dialog().locator('.plan-next-card .focus')).toContainText('Bid ≤ 1.06270');
+       await expect(dialog().locator('.plan-next-card .entry-plot')).toBeVisible();
+       assert(await dialog().locator('.plan-next-card').evaluate(el=>el.querySelector('.focus').clientWidth>el.clientWidth*.9),'pending focus must span the card');
      }else{
-       for(const value of ['1.06239','1.06425','1.05890'])
-         await expect(dialog().locator('.watch-hero .watch-prices')).toContainText(value);
-       await expect(dialog().locator('.watch-hero')).toContainText('止损均价 1.06425');
-       await expect(dialog().locator('.watch-hero')).not.toContainText('等待挂单成交');
+       const hero=dialog().locator('.plan-next-card');
+       await expect(hero.locator('.entry-plot')).toBeVisible();
+       await expect(hero.locator('.metrics')).toContainText('分层查看');
+       await expect(hero.locator('.metrics')).toContainText('+2.70');
+       await expect(hero).not.toContainText('止损均价');
+       await expect(hero).not.toContainText('等待挂单成交');
+       await expect(hero.locator('[data-level=均价]')).toContainText('1.06239');
        await expect(dialog().getByRole('button',{name:'查看持仓 · 3'})).toBeVisible();
        await expect(dialog().locator('.oms-overview .rule')).toHaveCount(3);
      }
      await page.screenshot({path:path.join(out,pending?'watch-pending.png':'watch-held.png')});
    }
+   assert.deepEqual(errors,[]);
+   const previous={...active};
+   active.version=2;
+   active.workflow={...wf,active_version:1,candidate_version:2,phase:'fixed_stop',positions:3,
+     pending:0,watch_orders:orders,watch_verified_at:Date.now()};
+   active.broker_review={...previous.broker_review,orders};
+   active.spec={...signed,steps:[...signed.steps,{id:'draftOnly',module:'exit',
+     condition:{source:'mt4_r_v1',kind:'at_or_above',threshold:'3'},
+     intent:{action:'close',original_fraction:'1/3'}}]};
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+   await expect(dialog().locator('.plan-next-card .entry-plot')).toBeVisible();
+   await expect(dialog().locator('.plan-next-card')).not.toContainText('3R');
+   await expect(dialog().locator('.plan-revision-note')).toContainText('v2 待批准');
+   await expect(dialog().locator('.plan-rule-changes')).toContainText('3R · 原仓 1/3');
+   await expect(dialog().getByRole('button',{name:'审阅修改',exact:true})).toBeVisible();
+   Object.assign(active,previous);
+   // All three orders share an R basis. Changing a ticket in the rule list must not change the hero.
+   const uniform=orders.map(o=>({...o,open_price:'1.10000',sl:'1.10000',tp:'0'}));
+   const exits=uniform.map((o,i)=>({id:'exit'+i,module:'exit',intent:{...intent,action:'close',lots:['0.01','0.02','0.02'][i]},
+     condition:{source:'mt4_r_v1',kind:'at_or_above',threshold:'2'}}));
+   const saved={...active};
+   // Reserve a new identity for the first cold read, then reopen the same plan after a reload.
+   active.id='snapshot-fixture';
+   const nextScenario=async (kind)=>{
+     const now=Date.now();
+     account.observed_at=account.snapshot.captured_at=account.watch_health.worker=now;
+     const pending=kind==='pending';
+     account.snapshot.quotes.EURUSD={bid:'1.09690',ask:'1.09700',observed_at:now};
+     const items=pending?uniform.map(o=>({...o,status:'pending',order_type:'sell_stop',open_price:'1.09600'})):uniform;
+     active.approved_spec=active.spec={...signed,steps:[...signed.steps,...exits]};
+     active.broker_review={...saved.broker_review,orders:items,next_steps:exits.map(x=>x.id)};
+     active.workflow={...wf,phase:pending?'pending':'managed',pending:pending?3:0,positions:pending?0:3,
+       watch_verified_at:kind==='stale'?now-30000:now,watch_orders:items,in_flight:kind==='receipt'?['sent']:[]};
+     active.rules=pending?[]:exits.map((x,i)=>({step_id:x.id,module:'exit',ticket:uniform[i].ticket,
+       position_id:'p'+i,entry:'1.10000',initial_sl:'1.10200',side:'Ask',comparison:'≤',price_places:5,
+       level:kind==='split'&&i===2?'1.09500':'1.09600',state:'waiting',label:'减仓',close_lots:x.intent.lots,
+       progress_r:'1.50',observed_at:now,quote:'1.09700'}));
+     await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+     await trade.getByRole('tab',{name:'计划',exact:true}).click();
+     let release;
+     if(kind==='uniform'||kind==='split') statusDetailGate=new Promise(resolve=>{release=resolve;});
+     await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+     if(release){
+       if(kind==='uniform'){
+         await expect(dialog().locator('.plan-loading')).toBeVisible();
+         await expect(dialog().locator('.watch-card,.hero:not(.plan-loading)')).toHaveCount(0);
+       }else{
+         await expect(dialog().locator('.plan-next-card .entry-plot')).toBeVisible();
+         await expect(dialog().locator('.plan-loading,.watch-card,.plan-next-card .track')).toHaveCount(0);
+         await expect(dialog().locator('.plan-next-card .next-chart')).toBeDisabled();
+       }
+       release();
+       statusDetailGate=undefined;
+     }
+     const hero=dialog().locator('.plan-next-card');
+     await expect(hero.locator('.entry-plot')).toBeVisible();
+     return hero;
+   };
+   const hero=await nextScenario('uniform');
+   await expect(hero.locator('.focusTitle')).toHaveText('平仓 0.05 手');
+   await expect(hero.locator('.track')).toHaveAttribute('aria-label','当前 1.50R，目标 2R');
+   await expect(hero.locator('.metrics')).toContainText('3 笔 · 0.10 手');
+   for(const width of [320,375,390,412])for(const theme of ['light','dark'])for(const size of [14,21]){
+     await page.setViewportSize({width,height:844});
+     await page.evaluate(([theme,size])=>{document.querySelector('.mobile-app').dataset.theme=theme;document.documentElement.style.fontSize=size+'px'},[theme,size]);
+     assert(await hero.evaluate(el=>[el,...el.querySelectorAll('button,.metrics span')].every(x=>x.scrollWidth<=x.clientWidth+1)),'plan next overflow '+[width,theme,size]);
+     if(width===375&&size===14)await hero.screenshot({path:path.join(out,'plan-next-'+theme+'.png')});
+   }
+   await hero.locator('.next-chart').click();
+   await expect(page.locator('.trade-view').last()).toBeVisible();
+   await nextScenario('split');
+   await expect(hero.locator('.focusTitle')).toContainText('2 项规则');
+   await expect(hero.locator('.track')).toHaveCount(0);
+   await expect(hero.locator('.focus')).toContainText('1.09500');
+   await nextScenario('receipt');
+   await expect(hero.locator('.focusTitle')).toHaveText('核对交易结果');
+   await expect(hero.locator('.track')).toHaveCount(0);
+   await nextScenario('stale');
+   await expect(hero.locator('.kicker')).toHaveText('上次核实');
+   await expect(hero.locator('.track')).toHaveCount(0);
+   await nextScenario('pending');
+   await expect(hero.locator('.focusTitle')).toHaveText('卖出 0.10 手');
+   await expect(hero.locator('.metrics')).toContainText('3 票 · 0.10 手');
+   Object.assign(active,saved,{rules:undefined});
    assert.deepEqual(errors,[]);
    const latestDiagnostic = () => page.evaluate(async () => {
      const db = await new Promise(resolve => {
@@ -1089,6 +1184,7 @@ const server = http.createServer(async (req, res) => {
    return;
   }
   if(process.env.MOBILE_PLAN_GROUPS){
+   account.watch_v1=true;
    dual=true;
    const at=Date.now();
    const wf={group:'processing',positions:0,pending:0,in_flight:[],next:[],as_of:at,freshness:'fresh'};
@@ -1097,10 +1193,10 @@ const server = http.createServer(async (req, res) => {
    account.plans=[
      row('missed','expired','expired',{outcome_code:'unfilled'}),
      row('unverified','completed','completed'),
-     row('interrupted','active','gap_review',{watch_gap:{id:'gap',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
+     row('interrupted','active','gap_review',{controls_enabled:true,watch_gap:{id:'gap',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
      row('observing','active','observing',{group:'watching'}),
      row('blip','active','unstable',{group:'watching'}),
-     row('retry','active','recovering',{group:'watching'}),
+     row('retry','active','recovering',{group:'watching',watch_gap:{id:'retry',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
      row('managed-pause','paused_entries','paused_managed',{group:'watching',managing:true,positions:1}),
      row('closed','completed','completed',{group:'ended',outcome_code:'closed',ended_at:at}),
      row('handed','transferred','transferred',{group:'ended',outcome_code:'transferred',ended_at:at})];
@@ -1112,6 +1208,15 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('2');
    await expect(trade.getByRole('heading',{name:/正在值守/})).toContainText('4');
    await expect(trade.locator('.plan-status').filter({hasText:'正在恢复'})).toHaveAttribute('data-tone','blocked');
+   await trade.locator('.trading-plan-row').filter({hasText:'中断待核对'}).click();
+   await expect(planPage.getByRole('button',{name:'查看交易日志'})).toBeVisible();
+   await expect(planPage.locator('.next-review').getByText('已核对中断记录')).toBeVisible();
+   await expect(planPage.locator('[aria-label="中断记录"]')).toHaveCount(0);
+   await page.evaluate(()=>window.dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+   await trade.locator('.trading-plan-row').filter({hasText:'正在恢复'}).click();
+   await expect(planPage).toContainText('正在恢复');
+   await expect(planPage.locator('[aria-label="中断记录"]')).toHaveCount(0);
+   await expect(planPage.getByText('已核对中断记录')).toHaveCount(0);
    return;
   }
   if(process.env.MOBILE_PLAN_STATUS){
@@ -2463,7 +2568,7 @@ const server = http.createServer(async (req, res) => {
    account.page=null;
    await page.reload(); await trade.getByRole('tab',{name:'计划',exact:true}).click();
    const sections=trade.locator('.plan-list > section');
-   await expect(sections.first().locator('.plan-status')).toHaveText(['回执待核对','待核对','待核对','修改待批准']);
+   await expect(sections.first().locator('.plan-status')).toHaveText(['回执待核对','待核对','结局待核对','待核对','修改待批准']);
    await expect(sections.first()).toContainText('当前批准版本 v1');
    await expect(sections.nth(1).locator('.plan-status')).toHaveText(['已挂单','等待回执']);
    await expect(sections.nth(1)).toContainText('等待有效报价');
