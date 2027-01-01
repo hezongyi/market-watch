@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {planPresentation} from "./planPresentation";
 import { ShieldCheck } from "lucide-react";
 import { displayTime } from "../displayTime";
@@ -37,22 +38,38 @@ export function watchIssue(account:Account, plan:Plan, stale:boolean) {
   return issues.join(" · ");
 }
 
+// Only the list notice has a grace period. Verification and trading keep their own deadlines.
+function useLateUpdate(at:number|undefined) {
+  const [,refresh]=useState(0);
+  const deadline=at && at+25_000;
+  useEffect(()=>{
+    if(!deadline)return;
+    const timer=setTimeout(()=>refresh(n=>n+1),Math.max(0,deadline-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[deadline]);
+  return !!deadline && Date.now()>=deadline;
+}
+
 export function WatchWarnings({account}:{account:Account}) {
   const s=account.snapshot;
+  const worker=account.watch_health?.worker;
+  const watching=account.plans.filter(p=>p.workflow?.group==="watching" && p.workflow.watch_orders?.length);
+  const snapshotAt=Math.min(s.captured_at??0,account.observed_at??0,
+    ...watching.map(p=>p.workflow?.watch_verified_at??0));
+  const lateSnapshot=useLateUpdate(snapshotAt);
+  const lateWorker=useLateUpdate(worker??undefined);
   const issues=[];
   if(!s.ea_online || !s.broker_online) issues.push("桥接离线");
-  if(!s.complete) issues.push("订单快照不完整");
-  // A delayed refresh is marked in place on each active row. A missing server heartbeat is account-wide.
-  if(!account.watch_health?.worker) issues.push("执行进程待核实");
+  else if(!s.complete) issues.push("订单快照不完整");
+  else if(watching.some(p=>p.workflow?.watch_reliable===false && p.workflow.freshness==="fresh" && !p.workflow.position_conflict))
+    issues.push("订单快照待核对");
+  else if(watching.length && (!snapshotAt || lateSnapshot)) issues.push("快照更新延迟，显示上次记录");
+  if(!worker || lateWorker) issues.push("执行进程待核实");
   if(account.watch_health?.notifications==="delivery_error") issues.push("执行通知投递失败");
   return issues.length ? <p className="trading-notice" role="status">{issues.join(" · ")}</p> : null;
 }
 
-export function workerDelayed(account:Account) {
-  return !!account.watch_health?.worker && !recent(account.watch_health.worker);
-}
-
-export function watchCurrent(plan:Plan,stale:boolean) {
+function watchCurrent(plan:Plan,stale:boolean) {
   const w=plan.workflow;
   return !stale && !!w?.watch_reliable && !w.position_conflict && recent(w.watch_verified_at) && !w.reconnecting && w.freshness!=="stale";
 }

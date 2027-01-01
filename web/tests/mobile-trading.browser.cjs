@@ -981,7 +981,8 @@ const server = http.createServer(async (req, res) => {
      else await expect(trade.locator('.watch-issue')).toHaveCount(0);
    }
    assert.deepEqual(errors,[]);
-   // A slow detail read must not insert duplicate rows while verification expires.
+   // A slow read must not replace management labels or duplicate a shared warning.
+   account.observed_at=account.snapshot.captured_at=Date.now();
    active.workflow={...wf,phase:'fixed_stop',pending:0,watch_orders:orders,watch_verified_at:Date.now()};
    account.watch_health.market.states.EURUSD={phase:'open'};
    account.snapshot.quotes.EURUSD={bid:'1.06100',ask:'1.06110',observed_at:Date.now()};
@@ -996,14 +997,19 @@ const server = http.createServer(async (req, res) => {
    const readPath=projected?'**/api/trading/state*':'**/api/trading/accounts';
    await page.route(readPath,async route=>{await delayed;await route.continue()});
    try {
-     await expect(watchRow.locator('.plan-status')).toHaveText('快照待核实',{timeout:20000});
+     await page.waitForTimeout(16000);
+     await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
+     await expect(trade.getByText(/快照更新延迟/)).toHaveCount(0);
+     await expect(trade.getByText(/快照更新延迟/)).toHaveCount(1,{timeout:12000});
+     await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
      assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
      await expect(watchRow.locator('.watch-time,.plan-detail')).toHaveCount(0);
-     active.workflow.watch_verified_at=Date.now();
+     account.observed_at=account.snapshot.captured_at=active.workflow.watch_verified_at=Date.now();
      account.snapshot.broker_online=false;
    } finally { release(); }
    await expect(trade.getByText(/桥接离线/).first()).toBeVisible({timeout:15000});
    account.snapshot.broker_online=true;
+   account.watch_health.worker=Date.now();
    active.workflow.watch_verified_at=Date.now();
    account.snapshot.quotes.EURUSD.observed_at=Date.now();
    account.watch_health.worker=Date.now();
