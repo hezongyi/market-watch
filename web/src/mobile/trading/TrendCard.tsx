@@ -8,18 +8,19 @@ import { trendAt } from "./PlanCandleChart";
 import { useEntryBars } from "./planBars";
 import TrendLineEditor, { type TrendProps } from "./TrendLineEditor";
 
-export function RuleFrame({ hasLine, ...props }: ComponentProps<typeof MobileSelect> & { hasLine: boolean }) {
+export function RuleFrame({ hasLine, segmented, ...props }: ComponentProps<typeof MobileSelect> & { hasLine: boolean; segmented?: boolean }) {
   const [next, setNext] = useState("");
+  function choose(frame:string) {
+    if(frame===props.value)return;
+    if(hasLine)setNext(frame);
+    else props.onChange(frame);
+  }
   return (
     <>
-      <MobileSelect
-        {...props}
-        onChange={(frame) => {
-          if (frame === props.value) return;
-          if (hasLine) setNext(frame);
-          else props.onChange(frame);
-        }}
-      />
+      {segmented?<div id={props.id} className="watch-frames" role="group" aria-label={props.label}>
+        {props.items.map(item=><button key={item.value} type="button" disabled={props.disabled}
+          aria-pressed={item.value===props.value} onClick={()=>choose(item.value)}>{item.label}</button>)}
+      </div>:<MobileSelect {...props} onChange={choose}/>}
       {next && (
         <MobileConfirm
           title={"切换到 " + next + "？"}

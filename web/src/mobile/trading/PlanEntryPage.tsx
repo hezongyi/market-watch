@@ -1,3 +1,4 @@
+import WatchReview, {type EntryQuote} from "./WatchReview";
 import {notificationStatus} from "./WatchCard";
 import {OrderParts} from "./OrderParts";
 import {validParts,splitLots} from "./lotAllocation";
@@ -171,6 +172,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [queue,setQueue] = useState<ExitQueue>();
   const [priorThreshold,setPriorThreshold] = useState<string>();
   const [blockedReview,setBlockedReview] = useState("");
+  const [reviewQuote,setReviewQuote]=useState<EntryQuote>();
   const [estimate, setEstimate] = useState("");
   const [pendingKind, setPendingKind] = useState(form?.pendingKind ?? ((original?.order_type?.split("_")[1]) ?? ("auto")));
   const [sl, setSl] = useState(form?.sl ?? initialDraft?.spec.steps[0]?.capture_fixed_sl ?? ((original?.sl) ?? ("")));
@@ -816,6 +818,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     }
     setActivation(preview.activation);
     setQueue(preview.exit_queue);
+    setReviewQuote(preview.steps?.[0]);
     setEstimate(entryEstimate(preview,saved.spec.entry_policy?.parts));
     setStage("review");
   }
@@ -988,9 +991,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       </p>}
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {stopRule&&<p className="more-description">{stopText(stopRule,side==="buy")} · 上限 {lots} 手。{onClose?"信号确认后锁定止损。":"换柱可能增减手数，撤换期间可能错过触价。断连时原挂单仍可能按上次确认值成交。"}</p>}
+      {watch&&touchMode&&<WatchReview symbol={symbol} side={side} frame={timeframe} sl={sl} tp={tp}
+        guard={guard?.value} quote={reviewQuote} notice={notificationStatus(account)}/>}
       {estimate && <p>{estimate}</p>}
-      {watch&&<p>外部通知 · {notificationStatus(account)}</p>}
-      {watch&&<p>实际 {allocation.length} 份 · {allocation.join(" + ")} 手 · 固定止损 {sl} · 止盈 {tp||"未设置"}</p>}
       <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!touchMode&&!capture&&!onClose&&!(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)&&opening?.status!=="closed"?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
       {eligible&&<OpeningReview noRiskUnit={stopRule?.shift===0} context={opening} policy={(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)}
         stop={!!plan.spec.steps[0]?.intent.order_type?.endsWith("_stop")} choice={choice} estimates={openingEstimates}
@@ -1040,7 +1043,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     guard&&!validDecimal(guard.value??"")?"请填写保本触发价":showTp&&!validDecimal(tp)?"请填写固定止盈":
     guard&&showTp&&(+tp-Number(guard.value))*(side==="buy"?1:-1)<=0?"止盈必须比保本触发价更远":
     !root?.budget||!root?.trend||!root.estimated_at||Date.now()-root.estimated_at>=15000||root.estimated_at>Date.now()+3000?root?.message||root?.budget_error||"等待趋势线与风险核验":preview.estimate?.error||"");
-  const entrySummary = watch?[phrase,points.length===2&&root?.trend?.price||"待核验",lots&&lots+" 手",allocation.length+" 份","止损 "+(sl||"待填")].filter(Boolean).join(" · "):entryEnabled ? [
+  const entrySummary = watch&&!side?"请选择品种和方向":watch?[phrase,points.length===2&&root?.trend?.price||"待核验",lots&&lots+" 手",allocation.length?allocation.length+" 份":"请求 "+parts+" 份","止损 "+(sl||"待填")].filter(Boolean).join(" · "):entryEnabled ? [
     capture ? `${timeframe} 回撤做${side==="buy"?"多":"空"}` : phrase || "挂单入场",
     stopRule&&stopText(stopRule,side==="buy"),
     lots && `${budget ? "上限 " : ""}${lots} 手`,
@@ -1059,8 +1062,9 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     void perform(review ? saveForReview : async () => { await saveInputs(); setDraftSaved(true); });
   }
 
+  const pairedLots=watch&&curve&&!budget&&!stopRule&&!capture;
   return layout(<div className="mobile-trading">
-    <form id={formId} className="trading-form plan-editor" noValidate onSubmit={e => { e.preventDefault(); submit(true); }}>
+    <form id={formId} className="trading-form plan-editor" data-watch={watch} noValidate onSubmit={e => { e.preventDefault(); submit(true); }}>
       <div className="plan-editor-scope">
         <MobileSelect id="plan-symbol" label="品种" placeholder="选择品种" disabled={busy}
           value={symbol} onChange={selectSymbol} items={symbols.map(value => ({ value, label: value }))}/>
@@ -1098,12 +1102,12 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             {gtcIssue ? <p role="status">{gtcIssue}，可先保存草稿。</p>
               : touchMode && capability?.gtc?.reason && <p role="status">{capability.gtc.reason}，恢复后方可提交挂单。</p>}
             {touchMode&&side&&<small>{side==="buy"?"买单看 Ask":"卖单看 Bid"} · {hasRecentQuote?side==="buy"?quote?.ask:quote?.bid:"等待有效报价"} · 图表仅供参考，成交以券商回执为准</small>}
-            {rolling&&<p className="more-description">{!touchMode&&account.trend_pending && (!account.trend_pending.admitted||account.trend_pending.format<11)?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
+            {rolling&&!watch&&<p className="more-description">{!touchMode&&account.trend_pending && (!account.trend_pending.admitted||account.trend_pending.format<11)?"当前值守版本仅支持保存草稿。":""}换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。</p>}
             {(capture||onClose||rolling)&&<div className="trading-field-pair">
               {rolling&&!watch&&<MobileSelect label="挂单方式" disabled={busy||!side} value={pendingKind==="limit"?"limit":"stop"}
                 onChange={v=>editEntry(setPendingKind,v)} items={["stop","limit"].map(value=>({value,label:pendingSide[side+"_"+value]||value}))}/>}
-              <Field><FieldLabel htmlFor="plan-timeframe">参考周期</FieldLabel>
-                <RuleFrame hasLine={mode==="trend"&&points.length===2} id="plan-timeframe" label={capture?"回撤周期":"参考周期"} disabled={busy||capture&&protectFill} value={timeframe}
+              <Field>{!watch&&<FieldLabel htmlFor="plan-timeframe">参考周期</FieldLabel>}
+                <RuleFrame segmented={watch} hasLine={mode==="trend"&&points.length===2} id="plan-timeframe" label={capture?"回撤周期":"参考周期"} disabled={busy||capture&&protectFill} value={timeframe}
                   onChange={v=>editEntry(setTimeframe,v)} items={(mode==="sma20_v1"?smaFrames:entryFrames).map(value=>({value,label:value}))}/>
               </Field>
               {!capture&&onClose&&<Field><FieldLabel>收盘条件</FieldLabel><MobileSelect label="收盘条件" disabled={busy}
@@ -1176,6 +1180,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
               <div className="trading-field-pair entry-prices">
                 {!curve&&field("plan-target",offset||onClose?"基准价":"挂单目标价",target,setTarget)}
                 {!stopRule&&field("plan-sl","初始止损（必填）",sl,setSl)}
+                {pairedLots&&<Field><FieldLabel htmlFor="plan-lots">总手数</FieldLabel>{amount("plan-lots","手数",lots,setLots,"手")}</Field>}
                 {!watch&&curve&&!showTp&&<button type="button" className="entry-add-tp" disabled={busy} onClick={toggleTp}><Plus size={16}/>止盈</button>}
                 {!watch&&showTp&&field("plan-tp","止盈（选填）",tp,setTp,false)}
               </div>
@@ -1244,18 +1249,19 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             </>}
             {reference&&<small className="entry-reference">{reference.source==="close"?"自建 M1 收盘价":"MT4 休市参考"} {reference.close??(side==="buy"?reference.ask:reference.bid)} · {displayTime(reference.at,true)}</small>}
             <div className="trading-field-pair entry-budget">
-              <Field>
+              {!pairedLots&&<Field>
                 {watch?<FieldLabel htmlFor="plan-lots">总手数</FieldLabel>:<MobileSelect id="plan-sizing" label="手数方式" disabled={busy||!!recipe}
                   value={budget?"risk":"fixed"} onChange={v=>editEntry(setBudget,v==="risk")}
                   items={[{value:"risk",label:"允许亏损"},{value:"fixed",label:"固定手数"}]}/>}
                 {budget?amount("plan-loss","允许亏损 USD",loss,setLoss,"USD"):amount("plan-lots","手数",lots,setLots,"手")}
-              </Field>
+              </Field>}
               <Field>
                 <FieldLabel htmlFor={budget?"plan-lots":"plan-loss"}>{budget?"手数上限":"允许亏损"}</FieldLabel>
                 {budget?amount("plan-lots","手数上限",lots,setLots,"手"):amount("plan-loss","允许亏损 USD",loss,setLoss,"USD")}
               </Field>
+              {pairedLots&&field("plan-risk","账户累计风险上限 USD",risk,setRisk)}
             </div>
-            {watch&&field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
+            {watch&&!pairedLots&&field("plan-risk", "账户累计风险上限 USD", risk, setRisk)}
             {touchMode&&<OrderParts value={parts} change={v=>editEntry(setParts,v)} disabled={busy}
               total={budget?preview.estimate?.lots:lots} rule={instrument}/>}
             <div className="entry-metrics">
@@ -1291,7 +1297,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 items={[{value:"touch",label:"盘中触价"},...["H1","H4","D1"].map(value=>({value,label:value+" 收盘"}))]}/>
             </div>}
           </TradingDisclosure>}
-          {touchMode?<p className="more-description">长期有效（GTC） · 成交后管理至全部平仓。部分成交后余单仍可能成交，不补单。</p>:<TradingDisclosure title="有效期" meta={durationText}>
+          {touchMode?<p className="more-description">{watch&&"换柱后重算目标，撤换期间可能错过成交。断线时原挂单仍可能成交。"}长期有效（GTC） · 成交后管理至全部平仓。部分成交后余单仍可能成交，不补单。</p>:<TradingDisclosure title="有效期" meta={durationText}>
           <div className="trading-field-pair">
             <Field><FieldLabel htmlFor="plan-hours">入场有效期</FieldLabel><MobileSelect id="plan-hours" disabled={busy} label="挂单有效小时"
               value={hours} onChange={v => { deadlines.current.entry = undefined; editEntry(setHours, v); }} items={[...(deadlines.current.entry ? [{value:"saved", label:displayTime(deadlines.current.entry)}] : []), ...hoursOptions.map(v => ({ value: v, label: Number(v)>=24?Number(v)/24+" 天":v+" 小时" }))]} /></Field>
@@ -1335,20 +1341,21 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
             touch();
           }}>移除入场</Button>}
         </PlanModule>
-        {watch?<><PlanModule name="protection" summary={guard?(side==="buy"?"Bid ≥ ":"Ask ≤ ")+(guard.value||"待填")+" 时保本":"仅初始止损 · 不自动移动"}
+        {watch?<><PlanModule name="protection" badge="可选" summary={guard?(side==="buy"?"Bid ≥ ":"Ask ≤ ")+(guard.value||"待填")+" 时保本":"仅初始止损 · 不自动移动"}
           open={openModule==="protection"} onToggle={moduleToggle("protection")} disabled={busy}>
-          <Button type="button" variant="outline" role="switch" aria-checked={!!guard} disabled={busy||!side}
+          <button type="button" className="watch-toggle" role="switch" aria-checked={!!guard} disabled={busy||!side}
             onClick={()=>editRules(guard?[]:[{action:"be",value:"",unit:side==="buy"?"above":"below",percent:"",afterEntry:true}])}>
-            到价移至保本 · {guard?"已开启":"关闭"}</Button>
+            到价移至保本<i/></button>
           {guard&&field("watch-be","保本触发价",guard.value??"",value=>editRules([{...guard,value}]))}
-          <small>按各票实际开仓价移动一次，不放宽已有止损。费用与滑点另计。</small>
+          <small>{guard?"按各票实际开仓价移动一次，不放宽已有止损。费用与滑点另计。":"每票挂单均附初始止损。可在成交后再添加保本。"}</small>
         </PlanModule>
         <PlanModule name="add" unavailable disabled open={false} onToggle={()=>{}}>{null}</PlanModule>
-        <PlanModule name="exit" summary={showTp?"固定止盈 "+(tp||"待填")+" · 每票全部余仓":"未设止盈"}
+        <PlanModule name="exit" badge="可选" summary={showTp?"固定止盈 "+(tp||"待填")+" · 每票全部余仓":"未设止盈"}
           open={openModule==="exit"} onToggle={moduleToggle("exit")} disabled={busy}>
-          <Button type="button" variant="outline" role="switch" aria-checked={showTp} disabled={busy}
-            onClick={()=>{toggleTp();touch();}}>固定止盈 · {showTp?"已开启":"关闭"}</Button>
+          <button type="button" className="watch-toggle" role="switch" aria-checked={showTp} disabled={busy}
+            onClick={()=>{toggleTp();touch();}}>固定止盈<i/></button>
           {showTp&&field("plan-tp","券商止盈价",tp,setTp)}
+          <small>{showTp?"挂单附带止盈，到价平掉本票全部余仓。":"可保留止损并手动平仓，或设置固定券商止盈。"}</small>
         </PlanModule></>:<>
         <PlanRuleModule name="protection" rules={rules} change={editRules}
           context={{touchEntry:touchMode&&entryEnabled,accountId:account.id,tick:instrument?.tick_size,online,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture,guardFrame:entryEnabled&&(capture||curve||onClose||offset)?timeframe:"H4",demo:account.identity.environment==="demo",inheritedGuard:entryEnabled&&capture&&protectFill?timeframe:undefined,convertGuard:()=>editEntry(setProtectFill,false)}}
@@ -1367,13 +1374,17 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
           context={{touchEntry:touchMode&&entryEnabled,accountId:account.id,tick:instrument?.tick_size,online,lotStep:instrument?.lot_step,lotMin:instrument?.lot_min,entryLots:entryEnabled && !budget?lots:undefined,unbound:!entryEnabled,symbol,side,indicators:account.stop_indicators?.[symbol],source:account.exit_sources?.[symbol],currency:account.identity.currency,legacyCapture:entryEnabled && capture}}
           open={openModule === "exit"} onToggle={moduleToggle("exit")} disabled={busy} /></>}
       </div>
+      {watch&&<div className="watch-policy">
+        {touchMode&&<span>长期有效（GTC） · 成交后持续管理至全部平仓</span>}
+        <span>执行通知 · {notificationStatus(account)}</span>
+      </div>}
       {draftSaved && <p role="status" className="more-description">{needsVerification?"草稿已保存 · 行情待核验，恢复后请重新核验":"草稿已保存"}</p>}
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
     </form>
   </div>, !entryEnabled && rules.length > 0 && !scale
     ? <Button type="submit" form={formId} disabled={busy || !online || !scopeReady}>{busy ? "保存中…" : "保存计划"}</Button>
     : <>
-    {watch&&<small className="watch-estimate" role="status">通知 · {notificationStatus(account)}<br/>{watchError||((root?.budget?.fee_basis==="history"?"预计风险 · 含费 ":"费用待核实 · 预计风险 ")+Number(root?.budget?.worst_risk).toFixed(2)+" USD")}</small>}
+    {watch&&<small className="watch-estimate" role="status">{watchError||((root?.budget?.fee_basis==="history"?"预计风险 · 含费 ":"费用待核实 · 预计风险 ")+Number(root?.budget?.worst_risk).toFixed(2)+" USD")}</small>}
     <Button type="button" variant="outline" disabled={busy || !online || !hasRules || !scopeReady || (draftSaved && !needsVerification)} onClick={() => submit(false)}>{needsVerification?"重新核验":"保存草稿"}</Button>
     <Button type="submit" form={formId} disabled={busy || !online || !hasRules || !scopeReady || !!watchError}>{busy ? "处理中…" : "审阅计划"}</Button>
   </>);

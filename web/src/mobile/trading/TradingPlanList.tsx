@@ -1,3 +1,4 @@
+import {price} from "./format";
 import { WatchCard } from "./WatchCard";
 import { useEffect, useState } from "react";
 import { logTradingReadFailure } from "./trading";
@@ -65,6 +66,8 @@ export default function TradingPlanList({
       const step = spec.steps.find((s) => s.intent.action === "open") || spec.steps[0];
       const side = step?.intent.order_type?.split("_")[0];
       const frame = step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe;
+      const compact=account?.watch_v1 && ["fixed_stop","managed","pending"].includes(row.key) && group==="watch" && !!p.workflow?.watch_orders?.length &&
+        !p.workflow.position_conflict && p.workflow.watch_reliable && !p.workflow.reconnecting && p.workflow.freshness!=="stale" && !stale;
       const revision = versionNote(p);
       const progress=p.entry_progress??p.workflow?.touch_progress;
       return (
@@ -78,16 +81,16 @@ export default function TradingPlanList({
             </span>
             <StatusMark code={row.key} />
           </span>
-          <span className="plan-line plan-detail">
+          {!compact&&<span className="plan-line plan-detail">
             <span>{row.detail}</span>
             {row.at ? <time>{displayTime(row.at, true)}</time> : row.risk && <span>风险上限 ${row.risk}</span>}
-          </span>
+          </span>}
           {account?.watch_v1&&<WatchCard account={account} plan={p} stale={stale}/>}
           {p.workflow?.minute_backlog && <span className="plan-supplement">{minuteWarning(p.workflow)}</span>}
-          {progress&&<span className="plan-supplement">{p.workflow?.reconnecting||p.workflow?.freshness==="stale"?"上次核实 · ":""}已成 {progress.filled} 手 · 已挂 {progress.pending} 手 · 未派发 {progress.unsent} 手</span>}
+          {progress&&!(account?.watch_v1&&group==="ended")&&(!compact||Number(progress.unsent)>0||Number(progress.rejected)>0||Number(progress.unknown)>0||Number(p.workflow?.in_flight_lots)>0)&&<span className="plan-supplement">{p.workflow?.reconnecting||p.workflow?.freshness==="stale"?"上次核实 · ":""}已成 {price(progress.filled)} 手 · 已挂 {price(progress.pending)} 手 · 未派发 {price(progress.unsent)} 手</span>}
           {revision && <span>{revision}</span>}
-          {(row.volume || row.note) && (
-            <span className="plan-supplement">{[row.volume, row.note].filter(Boolean).join(" · ")}</span>
+          {((!compact&&row.volume) || row.note) && (
+            <span className="plan-supplement">{[!compact&&row.volume, row.note].filter(Boolean).join(" · ")}</span>
           )}
           <span className="sr-only">{p.spec.title}</span>
         </Button>
@@ -98,9 +101,10 @@ export default function TradingPlanList({
       <section data-trading-group={group} className="plan-group">
         <h3>
           {title} <small>{invalid ? "待确认" : (counts?.[scope] ?? (countReady ? items.length : "…"))}</small>
+          {account?.watch_v1&&group==="watch"&&<span className="watch-unit">净浮盈亏 · {account.identity.currency}</span>}
         </h3>
         {account?.watch_v1&&group==="watch"&&<div className="watch-filters">
-          {["","position","pending"].map((v,i)=><Button key={v} variant="ghost" aria-pressed={filter===v} onClick={()=>setFilter(v)}>{["全部","持仓","挂单"][i]}</Button>)}
+          {["","position","pending"].map((v,i)=><Button key={v} aria-label={["全部","持仓","挂单"][i]} variant="ghost" aria-pressed={filter===v} onClick={()=>setFilter(v)}>{["全部","持仓","挂单"][i]} {items.filter(r=>!v||r.plan.workflow?.watch_orders?.some(o=>o.status===v)).length}</Button>)}
           {cursors?.watching&&<small>筛选已加载计划</small>}
           {!content.length&&<small>当前没有匹配计划</small>}</div>}
         {content}

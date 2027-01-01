@@ -18,10 +18,11 @@ type Props = {
   live: boolean;
   pending: boolean;
   header: ReactNode;
+  ticketSummary?: ReactNode;
   summary(spec: Spec): ReactNode;
 };
 
-export default function EntryWatch({account, plan, step, live, pending, header, summary}: Props) {
+export default function EntryWatch({account, plan, step, live, pending, header, ticketSummary, summary}: Props) {
   const [expanded, setExpanded] = useState("");
   const spec = plan.approved_spec!;
   const order = step.intent;
@@ -117,7 +118,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
   const title = frozen ? "执行窗口截止" : waiting ? "下次重试" : "下次评估";
   return <div className="oms-overview entry-watch" aria-label="入场值守">
     <section className="hero watch-card" aria-label="计划状态">
-      {header}
+      {ticketSummary?<div className="watch-block">{header}</div>:header}
       {spec.entry_policy?.mode==="touch_v1"&&<div className="watch-line">
         <span>长期有效（GTC） · 成交后管理至全部平仓</span>
         {plan.workflow?.touch_update?.evaluated_at&&<span>上次评估 {displayTime(plan.workflow.touch_update.evaluated_at,true)}</span>}
@@ -148,6 +149,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
         {trend && !frozen && <div className="watch-line"><span>收盘线价 {px(line)}</span>
           {nextLine && <span>下一根线价 {px(nextLine)}</span>}</div>}
       </div>
+      {ticketSummary&&<div className="watch-block">{ticketSummary}</div>}
       <div className="watch-block">
         <div className="entry-watch-prices">
           <span><small>预计手数</small><strong>{lots?Number(lots):"—"}</strong></span>
@@ -198,6 +200,7 @@ export default function EntryWatch({account, plan, step, live, pending, header, 
     <section className="group">
       {modules.map(([key,title,Icon])=>{
         const items=spec.steps.filter(item=>(item.defensive?"protection":item.module)===key);
+        if(account.watch_v1&&key==="add"&&!items.length)return null;
         const guard=key==="protection" && capture?.protect_fill;
         const open=expanded===key;
         return <div className="rule" key={key}>

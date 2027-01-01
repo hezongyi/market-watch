@@ -1,3 +1,4 @@
+import {price} from "./format";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { displayTime } from "../displayTime";
@@ -106,22 +107,22 @@ export function OrderProgress({
   return (
     <section className="oms-parts" aria-label="逐票进度">
       <strong>
-        {offline ? "上次核实 · " : ""}目标 {p.planned} 手 · 已成 {p.filled} 手
+        {offline ? "上次核实 · " : ""}目标 {price(p.planned)} 手 · 已成 {price(p.filled)} 手
       </strong>
       <span>
-        已挂 {p.pending} 手
+        已挂 {price(p.pending)} 手
         {remaining &&
           "（" +
             p.orders.filter((o) => o.status === "pending").length +
             "/" +
             p.parts +
             " 票）"}{" "}
-        · 未派发 {p.unsent} 手
-        {p.position != null && " · 持仓 " + p.position + " 手"}
-        {Number(p.active) > 0 && " · 在途 " + p.active + " 手"}
-        {Number(p.rejected) > 0 && " · 拒绝 " + p.rejected + " 手"}
-        {p.cancelled != null && " · 已撤 " + p.cancelled + " 手"}
-        {p.unknown != null && " · 未决 " + p.unknown + " 手"}
+        · 未派发 {price(p.unsent)} 手
+        {p.position != null && " · 持仓 " + price(p.position) + " 手"}
+        {Number(p.active) > 0 && " · 在途 " + price(p.active) + " 手"}
+        {Number(p.rejected) > 0 && " · 拒绝 " + price(p.rejected) + " 手"}
+        {p.cancelled != null && " · 已撤 " + price(p.cancelled) + " 手"}
+        {p.unknown != null && " · 未决 " + price(p.unknown) + " 手"}
       </span>
       {p.triggered && remaining && (
         <strong role="status">

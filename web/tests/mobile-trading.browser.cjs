@@ -911,6 +911,9 @@ const server = http.createServer(async (req, res) => {
    await expect(form.locator('[data-module=add]')).toContainText('暂不开放');
    await expect(form.locator('[data-module=add] button')).toHaveCount(0);
    await form.locator('[data-module=entry] .plan-editor-trigger').click();
+   await expect(form.locator('.watch-frames button')).toHaveText(['H1','H4','D1']);
+   await form.locator('.watch-frames').getByText('H4',{exact:true}).click();
+   await expect(form.locator('.watch-frames [aria-pressed=true]')).toHaveText('H4');
    await expect(form.locator('#plan-lots')).toHaveValue('');
    await expect(form.locator('#plan-sl')).toHaveValue('');
    await expect(form.locator('#plan-loss')).toHaveValue('');
@@ -927,6 +930,10 @@ const server = http.createServer(async (req, res) => {
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+   await expect(dialog().locator('.watch-pending .oms-ticket-block')).toHaveCount(2);
+   await page.screenshot({path:path.join(out,'watch-partial.png')});
+   await dialog().getByRole('button',{name:'查看挂单',exact:true}).click();
+   await expect(dialog().locator('.plan-broker-orders')).toBeVisible();
    await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
    await dialog().getByRole('button',{name:'调整计划',exact:true}).click();
    const edit=page.locator('.plan-amend');
@@ -936,6 +943,27 @@ const server = http.createServer(async (req, res) => {
    await expect(edit).not.toContainText('多少 R');
    await expect(edit).not.toContainText('管理几小时');
    await page.screenshot({path:path.join(out,'watch-adjust.png')});
+   assert.deepEqual(errors,[]);
+   for(const pending of [false,true]){
+     const rows=pending?wf.watch_orders.slice(3):orders;
+     active.workflow={...wf,phase:pending?'pending':'fixed_stop',positions:pending?0:3,
+       pending:pending?1:0,watch_orders:rows,watch_verified_at:Date.now()};
+     active.broker_review.orders=rows;
+     active.managed_positions=pending?[]:active.managed_positions;
+     account.plans=[active];
+     await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+     await trade.getByRole('tab',{name:'计划',exact:true}).click();
+     await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+     if(pending){
+       await expect(dialog().getByRole('button',{name:'查看挂单',exact:true})).toBeVisible();
+     }else{
+       await expect(dialog().locator('.watch-hero')).toContainText('止损均价 1.06425');
+       await expect(dialog().locator('.watch-hero')).not.toContainText('等待挂单成交');
+       await expect(dialog().getByRole('button',{name:'查看持仓 · 3'})).toBeVisible();
+       await expect(dialog().locator('.oms-overview .rule')).toHaveCount(3);
+     }
+     await page.screenshot({path:path.join(out,pending?'watch-pending.png':'watch-held.png')});
+   }
    assert.deepEqual(errors,[]);
    console.log('R6 watch route passed');
    return;
