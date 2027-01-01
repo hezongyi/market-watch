@@ -80,6 +80,7 @@ def initialize(run, members):
 
     st.bootstrap(run.engine)
     markets = {}
+    run.member_inputs = {}
     snap = run.terminal.snapshot()
     run.terminal.close()
     snap.update(orders=[], history=[], instruments=[])
@@ -121,21 +122,37 @@ def initialize(run, members):
             if data.get("current"):
                 db.get(m.Account, ACCOUNT).sequence = data["current"]["sequence"]
                 restore(db, data["current"], spec)
+                ident = data["current"]["facts"][m.Plan.__tablename__][0]["id"]
             else:
-                start(db, spec, str(i))
+                ident = start(db, spec, str(i))
+            run.member_inputs[ident] = data
     return markets
 
 
 def audit(run, actions, trace, label):
     from ..trading.domain import ACTIVE
     from ..trading.group_risk import exposure
+    from ..trading.supervision import key
     from .example import ACCOUNT
 
     with run.factory.begin() as db:
         acct = db.get(m.Account, ACCOUNT)
         risk, _ = exposure(acct, set(), run.tape.at)
         unresolved = db.query(m.Command).filter(m.Command.state.in_(ACTIVE)).count()
-        states = {p.id: p.state for p in db.query(m.Plan)}
+        plans = db.query(m.Plan).all()
+        states = {p.id: p.state for p in plans}
+        # Only credit an explicit decision from this tick and approved revision.
+        blocked = {}
+        for plan in plans:
+            check = db.get(st.Preference, key(plan))
+            if (
+                plan.state == "active"
+                and check
+                and check.value.get("last_checked_at") == run.tape.at
+                and check.value.get("reason") in {"ACCOUNT_RISK_LIMIT", "GROUP_RISK_LIMIT"}
+                and not db.query(m.Command).filter_by(plan_id=plan.id).first()
+            ):
+                blocked[plan.id] = check.value["reason"]
         owners = {}
         for cmd in db.query(m.Command).filter_by(state="succeeded"):
             if cmd.payload["action"] == "open":
@@ -160,6 +177,7 @@ def audit(run, actions, trace, label):
                 risk=str(risk),
                 unresolved=unresolved,
                 plans=states,
+                risk_blocks=blocked,
             )
         )
     return risk, unresolved, orders
@@ -179,12 +197,37 @@ def run_joint(data):
             with scenario(base) as run:
                 markets = initialize(run, members)
                 answer = exercise(run, markets, members, code, trace, gap=code == "L07")
+            if code == "L04" and answer[0] == "passed":
+                # A group limit can also reject a plan on its own. Re-run
+                # blocked members alone only after closing the shared world.
+                for ident in trace[0]["risk_blocks"]:
+                    data = run.member_inputs[ident]
+                    with scenario(dict(data, reserved_slots=0, reserved_risk="0")) as solo:
+                        solo.initialize()
+                        orders = solo.terminal.snapshot()["orders"]
+                        if not full_entry(data, orders):
+                            answer = "unknown", "受限计划单独演练未完整挂出，无法证明额度竞争"
+                            break
+                        trace[0].setdefault("solo_counts", {})[ident] = len(orders)
         except CapabilityError as e:
             answer = "unknown", e.code + " · " + e.message
-        except (ValueError, KeyError, ArithmeticError) as e:
+        except (ValueError, KeyError, IndexError, ArithmeticError) as e:
             answer = "unknown", "联合证据不完整 · " + type(e).__name__
         results.append(dict(case(code, *answer, public_trace(trace)), title=title))
     return summarize(results)
+
+
+def full_entry(data, orders):
+    from .expectations import split_matches
+
+    spec = data["spec"]
+    intent = spec["steps"][0]["intent"]
+    return (
+        all(o["status"] == "pending" and o["symbol"] == intent["symbol"] for o in orders)
+        and split_matches(
+            orders, Decimal(intent["lots"]), spec["entry_policy"]["parts"], data["contract"]
+        )
+    )
 
 
 def exercise(run, markets, members, code, trace, *, gap=False):
@@ -316,15 +359,28 @@ def exercise(run, markets, members, code, trace, *, gap=False):
         return "passed", "未决时暂停新派发，原回执恢复后逐票核实保护"
     if len(participants) < 2:
         return "not_triggered", "起点不足两份计划同时在挂，未证明额度竞争"
-    if len(participants) != len(members) or participants != set(trace[0]["plans"]):
+    missing = set(trace[0]["plans"]) - participants
+    if len(trace[0]["plans"]) != len(members) or missing != set(trace[0]["risk_blocks"]):
         return (
             "unknown",
             f"{len(members)} 份计划中仅 {len(participants)} 份有起始挂单，缺其余计划竞争或阻断证据",
         )
     fills = {o["ticket"]: o["plan_id"] for o in held if o["ticket"] in pending}
-    if fills != pending:
+    for ident in participants:
+        batch = [o for o in trace[0]["orders"] if o["plan_id"] == ident]
+        if not full_entry(run.member_inputs[ident], batch):
+            return "unknown", "起始挂单数量、品种或手数未完整匹配批准配置"
+    if missing:
+        with run.factory.begin() as db:
+            if db.query(m.Command).filter(m.Command.plan_id.in_(missing)).first():
+                return "unknown", "初始受限计划出现后续指令，需核对额度变化"
+    if fills != pending or len(held) != len(pending):
         return "unknown", "起始挂单未全部形成可核对的原计划持仓"
-    return "passed", f"{len(members)} 份计划共用账户，逐票归属核实，风险 {risk} USD"
+    return (
+        "passed",
+        f"{len(members)} 份计划共用账户，{len(participants)} 份挂单，"
+        f"{len(missing)} 份因风险额度受限未派发，逐票归属核实，风险 {risk} USD",
+    )
 
 
 def fixture():

@@ -216,6 +216,7 @@ def start(db, spec, suffix=""):
         expires=auth["expires"],
     )
     workflow_actions.start(db, acct, q, ctx)
+    return row.id
 
 
 def sync(db, terminal):
