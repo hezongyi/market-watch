@@ -1,7 +1,9 @@
 """Sunday candidate shadow evidence never moves a live binding."""
 
+from datetime import UTC, datetime
+
 import pytest
-from alerts import baseline_shadow, storage, switch_runs
+from alerts import baseline_shadow, switch_runs
 from alerts.chart_alert_service import create as create_alert
 from alerts.chart_data import FRAMES
 from alerts.composite_inputs import apply_minutes
@@ -214,7 +216,9 @@ def test_unready_candidate_reports_reasons_without_binding_changes(database, mon
 def test_latest_version_beyond_cutoff_is_reported_without_a_candidate(database, monkeypatch):
     composite, active, candidate, plan, _ = candidate_fixture(database, monkeypatch,
                                                               settled=False)
-    recent_version(database)
+    latest = version_after_cutoff(database)
+    with database.begin() as db:
+        assert db.get(HistoryVersion, latest).status == "published"
     before = baseline_shadow.bindings(composite)
     report = baseline_shadow.shadow(composite, scheduled_for=STAMP)
     assert report["status"] == "not_ready" and report["ready"] is False
@@ -270,12 +274,15 @@ def test_rerun_reuses_one_run_and_overwrites_its_report(database, monkeypatch):
         assert run.state == "shadow_ready" and run.attempts == 1
 
 
-def recent_version(database):
-    """Publish a version ending at wall-clock time so its seam passes the cutoff."""
+def version_after_cutoff(database):
+    """Exercise the fixed revision cutoff with a single monthly import page."""
     from alerts.history_versions import create_version, import_page
     from test_history_versions import Adapter
 
-    end = (storage.now_ms() - 5000) // 60000 * 60000
+    # The adapter returns one page. A moving two-day window crosses a UTC
+    # month boundary on the first two days, leaving the version unpublished.
+    end = int(datetime(2025, 6, 18, 12, tzinfo=UTC).timestamp() * 1000)
+    assert end - 2 * 86400000 > STAMP
     start = end - 2 * 86400000
     with database.begin() as db:
         ident = create_version(db, identity().key, start, end)
