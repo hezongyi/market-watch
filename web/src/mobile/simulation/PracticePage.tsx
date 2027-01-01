@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { useLocation } from "react-router-dom";
-import { api, errorMessage, setCsrf } from "../../api";
+import { errorMessage, setCsrf } from "../../api";
 import { dateTimeInput, wallTimeCandidates } from "../../time/chartTime";
 import { displayTime, displayZone } from "../displayTime";
 import TradingPage from "../trading/TradingPage";
@@ -43,7 +43,7 @@ export default function PracticePage({ id }: { id?: string }) {
     client.closed = false;
     let closed = false;
     async function start() {
-      const session = await api<{ csrf: string }>("/session");
+      const session = await client.authenticate();
       if (closed) return;
       setCsrf(session.csrf);
       if (id) {
@@ -54,7 +54,7 @@ export default function PracticePage({ id }: { id?: string }) {
           select(client.view.playback.tab || "overview");
         }
       } else {
-        const result = await api<Catalog>(endpoint);
+        const result = await client.catalog<Catalog>();
         if (closed) return;
         load(result);
         const query = new URLSearchParams(location.search);
@@ -96,12 +96,7 @@ export default function PracticePage({ id }: { id?: string }) {
     warn("");
     try {
       if (parent) {
-        const r = await api<{ session_id: string }>(endpoint, {
-          action: "create",
-          params: { parent },
-          version: 0,
-          idempotency_key: crypto.randomUUID(),
-        });
+        const r = await client.beginPractice({ parent });
         window.location.assign(link(r.session_id));
         return;
       }
@@ -109,11 +104,11 @@ export default function PracticePage({ id }: { id?: string }) {
         const times = wallTimeCandidates(date, zone);
         if (times.length !== 1 || times[0] <= src.start || times[0] > src.end)
           throw Error("时间不在可用范围或有夏令时歧义");
-        const r = await api<{ session_id: string }>(endpoint, {
-          action,
-          version: 0,
-          idempotency_key: crypto.randomUUID(),
-          params: { at: times[0], frame, source: src.id, balance },
+        const r = await client.beginPractice({
+          at: times[0],
+          frame,
+          source: src.id,
+          balance,
         });
         window.location.assign(link(r.session_id));
         return;

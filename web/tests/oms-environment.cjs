@@ -21,7 +21,7 @@ for(const dir of ["trading","simulation"]){
   if(dir==="simulation")assert(!/\bfetch\s*\(|\bDate\.now\s*=|\bXMLHttpRequest/.test(src),file);
  }
 }
-for(const file of ["MobileApp.tsx","simulation/SimulationPage.tsx"]){
+for(const file of ["MobileApp.tsx","simulation/SimulationPage.tsx","simulation/PracticePage.tsx"]){
  assert.match(read(file),/import TradingPage from ["']\.{1,2}\/trading\/TradingPage["']/);
  assert.match(read(file),/<TradingPage\b/);
 }

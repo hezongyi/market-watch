@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from alerts.simulation.example import START, validation_fixture
 from alerts.simulation.sandbox import execute
 
@@ -76,3 +78,29 @@ def test_practice_cursor_never_has_synthetic_quotes_or_orders():
                 ),
                 practice=True,
             )
+
+
+def test_historical_performance_uses_simultaneous_marks_and_signed_fees():
+    from alerts.simulation.performance import performance
+
+    def frame(at, profits, status="position"):
+        return dict(
+            at=at,
+            orders=[
+                dict(ticket=str(i), status=status, profit=str(profit), lots="0.01")
+                for i, profit in enumerate(profits)
+            ],
+        )
+
+    frames = [frame(10, [140, -40]), frame(12, [-100, 90])]
+    costs = {str(i): dict(commission="-2", swap="-0.5", rate="1") for i in range(2)}
+    partial = performance(frames, 15, risk="100", settlements=costs)
+    assert partial["high"] == "100" and partial["low"] == "-10"
+    assert partial["open_lots"] == "0.02" and partial["r_multiple"] is None
+    frames.extend([frame(16, [200, 50], "closed"), frame(18, [200, 50], "closed")])
+    stats = performance(frames, 20, risk="100", settlements=costs)
+    assert stats["r_multiple"] == "2.45" and Decimal(stats["realized"]) == 245
+    assert stats["held_ms"] == 6
+    assert performance(frames, 20, risk="0", settlements=costs)["r_multiple"] is None
+    assert performance(frames, 20, risk="100")["realized"] is None
+    assert performance([frame(10, [0], "pending")], 20) is None

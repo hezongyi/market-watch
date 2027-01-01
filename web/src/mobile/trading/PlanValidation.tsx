@@ -139,7 +139,22 @@ type Report = {
     market_open?: boolean;
   };
   assumptions: string[];
-  cases?: { code: string; title: string; reason: string; outcome: string }[];
+  cases?: {
+    performance?: {
+      held_ms: number;
+      open_lots: string;
+      initial_risk?: string;
+      realized?: string;
+      r_multiple?: string;
+      low?: string;
+      high?: string;
+      floating?: string;
+    };
+    code: string;
+    title: string;
+    reason: string;
+    outcome: string;
+  }[];
   chart?: Chart;
   evidence?: Frame[];
   next_offset?: number;
@@ -557,6 +572,27 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
             {report && scenario && (
               <>
                 <strong>{cases.find((c) => c.code === scenario)?.title}</strong>
+                {cases
+                  .filter((c) => c.code === scenario && c.performance)
+                  .map(
+                    ({ performance: s, code }) =>
+                      s && (
+                        <section key={code}>
+                          <small>
+                            有序报价 · 持有 {Math.floor(s.held_ms / 1000)} 秒 ·
+                            剩余 {s.open_lots} 手
+                          </small>
+                          <small>
+                            初始风险 {s.initial_risk ?? "待核实"} · 浮动区间{" "}
+                            {s.low ?? "—"} 至 {s.high ?? "—"} USD
+                          </small>
+                          <small>
+                            已实现净额 {s.realized ?? "资料不足"} · 最终 R{" "}
+                            {s.r_multiple ?? "无法判定"}
+                          </small>
+                        </section>
+                      ),
+                  )}
                 {report.chart && !!report.evidence?.length && (
                   <Exercise
                     key={report.run_id + scenario + offset}
@@ -572,7 +608,7 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                   </p>
                 )}
                 {report.evidence?.map((f, i) =>
-                  historyLabel(report.mode) ? (
+                  historyLabel(report.mode) && !f.quote ? (
                     <section key={offset + i}>
                       <strong>
                         {time(f.at)} · {f.kind}

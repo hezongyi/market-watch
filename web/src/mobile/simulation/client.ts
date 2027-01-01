@@ -57,8 +57,25 @@ export class SimulationClient {
   constructor(
     readonly id: string,
     readonly changed: (v: View) => void,
-    readonly url = endpoint,
+    readonly url: typeof endpoint | "/trading/practice" = endpoint,
   ) {}
+  authenticate() {
+    return api<{ csrf: string }>("/session");
+  }
+  catalog<T>() {
+    if (this.url !== "/trading/practice") throw Error("仅限历史复盘");
+    return api<T>(this.url);
+  }
+  beginPractice(params: Record<string, unknown>) {
+    if (this.url !== "/trading/practice" || this.id)
+      throw Error("仅限复盘首页");
+    return api<Reply>(this.url, {
+      action: "create",
+      params,
+      version: 0,
+      idempotency_key: crypto.randomUUID(),
+    });
+  }
   get account() {
     return "sim-" + this.id;
   }

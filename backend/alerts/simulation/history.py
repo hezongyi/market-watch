@@ -372,7 +372,24 @@ def ordered_ticks(data):
     from .verdict import case, public_trace
 
     def result(outcome, reason, trace=None):
-        return dict(case("H02", outcome, reason, public_trace(trace or [])), title=HISTORY["H02"])
+        from .performance import performance
+
+        stats = (
+            performance(
+                trace,
+                data["until"],
+                risk=data.get("initial_risk"),
+                settlements=data.get("settlements"),
+                complete=outcome == "passed",
+            )
+            if trace
+            else None
+        )
+        return dict(
+            case("H02", outcome, reason, public_trace(trace or [])),
+            title=HISTORY["H02"],
+            performance=stats,
+        )
 
     start, end = data["at"], data["until"]
     ticks = data["ticks"]

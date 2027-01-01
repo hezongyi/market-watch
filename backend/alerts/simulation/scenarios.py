@@ -188,6 +188,7 @@ class Scenario(Runtime):
                     {
                         k: o.get(k)
                         for k in (
+                            "profit",
                             "gtc",
                             "ticket",
                             "status",
