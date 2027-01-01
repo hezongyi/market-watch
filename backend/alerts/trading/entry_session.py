@@ -98,3 +98,16 @@ def market_wait(db, acct, step, at):
     if Decimal(quote["ask"]) - Decimal(quote["bid"]) > Decimal(step.intent.max_spread):
         return "SPREAD_LIMIT"
     return None
+
+
+def management_wait(acct, step, at):
+    """Keep conditional demo exits armed while the broker explicitly blocks trading."""
+    from .broker_sessions import status
+    from .order_target import contract
+
+    if acct.identity["environment"] != "demo" or step.module not in {"protection", "exit"}:
+        return False
+    symbol = step.intent.symbol
+    session = status(acct, symbol, at)
+    return (bool(session and session["phase"] == "closed")
+            or not contract(acct, step.intent).get("trade_allowed"))

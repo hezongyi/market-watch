@@ -233,7 +233,7 @@ def completed_legacy(db, source, candidate):
     return completed
 
 
-def check_action(acct, at, anchor, order, step, remaining, completed, check, result, *, db=None, position_id=None):
+def check_action(acct, at, anchor, order, step, remaining, completed, check, result, *, db=None, position_id=None, defer_levels=False):
     from . import managed_exit
     rule = contract(acct, step.intent)
     preserve = False
@@ -298,15 +298,36 @@ def check_action(acct, at, anchor, order, step, remaining, completed, check, res
         check.update(lots=str(amount), remaining_lots=str(remaining), original_lots=anchor["lots"],
                      entry=anchor["open_price"], stop=order["sl"], current_tp=order["tp"])
     quote = acct.snapshot["quotes"].get(order["symbol"])
-    if not quote or not 0 <= at - quote["observed_at"] <= 15000:
-        fail("QUOTE_STALE", "等待最新报价")
-    if step.condition.managed_exit:
-        evidence = managed_exit.evaluate(db, acct, step, anchor, at)
-        if evidence:
-            check["trigger_evidence"] = evidence
-        hit = bool(evidence and not evidence.get("consume"))
-    else:
-        hit = broker_tp or level_observation(anchor, level_quote(db, acct, step, quote, at), step.condition)
+    # A resting condition can be approved without treating the last tick as a hit.
+    conditional = (defer_levels and acct.identity["environment"] == "demo"
+                   and step.module in {"exit", "protection"} and not step.exit_window_seconds
+                   and step.condition.kind in {"at_or_above", "at_or_below"}
+                   and step.condition.source in {"mt4_r_v1", "mt4_exit_v1"})
+    if conditional and step.condition.source == "mt4_r_v1":
+        stop = anchor.get("risk_sl", anchor.get("sl"))
+        direction = 1 if anchor["order_type"] == "buy" else -1
+        if not stop or direction * (Decimal(anchor["open_price"]) - Decimal(stop)) <= 0:
+            fail("ORIGINAL_R_UNKNOWN", "无法确定初始风险距离")
+    try:
+        if conditional:
+            from .entry_session import management_wait
+            if management_wait(acct, step, at):
+                fail("QUOTE_STALE", "等待可交易行情")
+        if not quote or not 0 <= at - quote["observed_at"] <= 15000:
+            fail("QUOTE_STALE", "等待最新报价")
+        if step.condition.managed_exit:
+            evidence = managed_exit.evaluate(db, acct, step, anchor, at)
+            if evidence:
+                check["trigger_evidence"] = evidence
+            hit = bool(evidence and not evidence.get("consume"))
+        else:
+            hit = broker_tp or level_observation(anchor, level_quote(db, acct, step, quote, at), step.condition)
+    except CapabilityError as error:
+        if not conditional or error.code != "QUOTE_STALE":
+            raise
+        check["state"] = "waiting"
+        result.setdefault("deferred_levels", []).append(step.id)
+        return remaining
     check["state"] = "waiting"
     if hit and (not step.after or step.after in completed):
         if preserve:
@@ -378,7 +399,7 @@ def review(db, acct, plan):
             fail("RECONCILIATION_REQUIRED", "等待券商快照确认")
         result.update(origin=source.id, ticket=order["ticket"], order_hash=order_hash(order),
                       generation=grant.generation if grant else 0, position_id=pos.id if pos else None,
-                      lots=order["lots"], entry=anchor["open_price"], initial_sl=anchor["sl"])
+                      lots=order["lots"], entry=anchor["open_price"], current_sl=order["sl"], initial_sl=anchor["sl"])
         prior = db.get(m.Revision, (plan.id, plan.approved_version))
         prior_spec = PlanSpec.model_validate(prior.spec)
         prior_aliases = {st.id: st.rule_id or st.id for st in prior_spec.steps}
@@ -430,7 +451,7 @@ def review(db, acct, plan):
                 check.update(state="waiting", lots=str(amounts[0]), schedule=[str(v) for v in amounts])
                 continue
             remaining = check_action(acct, at, anchor, order, step, remaining, completed, check, result,
-                                     db=db, position_id=pos.id if pos else None)
+                                     db=db, position_id=pos.id if pos else None, defer_levels=True)
     except CapabilityError as err:
         issues.append(err.code)
         return result

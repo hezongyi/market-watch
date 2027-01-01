@@ -36,7 +36,7 @@ import PlanAdjustment from "./PlanAdjustment";
 import { triggerNames } from "./PositionRules";
 import TradingDisclosure from "./TradingDisclosure";
 import PlanWatchTimeline, { PlanEventDetail } from "./PlanWatchTimeline";
-import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, minuteWarning, planPresentation, singleEntryReceipt } from "./planPresentation";
+import { canArchiveExpiredPlan, draftDeadline, isDeferredEntryDraft, isMarketEntryDraft, isUnboundManagement, isUnapprovedDraft, minuteWarning, planPresentation, versionNote, singleEntryReceipt } from "./planPresentation";
 import { actions, orderTypes, phases, trading, type CaptureSource, type Order, type Plan, type ReleaseReview, type Spec, type Step } from "./trading";
 
 const reasons: Record<string, string> = {
@@ -401,11 +401,12 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     disabled={disabled} busyChanged={busyChanged} dirtyChanged={dirtyChanged} saved={updated}
     done={result => { dirtyChanged?.(false); if (result) updated(result); back(); }} />;
   const filledEntry=singleEntryReceipt(plan);
+  const revisionNotice = hasApprovedRevision && plan.approved_spec && versionNote(plan);
   const overview = (presentation.single || (!!plan.rules?.length && ((group==="watch" && tone==="protect") ||
     (paused && tone==="paused")))) && !unapprovedRevision &&
     review?.complete && review.orders.length>0 && review.orders.every(o=>o.status==="position") && !interrupted;
   const positions = review?.orders.filter(order => order.status === "position") ?? [];
-  const held=account.watch_v1 && group==="watch" && !terminal && !unapprovedRevision && !interrupted &&
+  const held=account.watch_v1 && group==="watch" && !terminal && (!unapprovedRevision || !!revisionNotice) && !interrupted &&
     !plan.workflow?.position_conflict && !!plan.workflow?.watch_orders?.length && review?.complete &&
     positions.length===review.orders.length && positions.length===plan.workflow.watch_orders.length &&
     positions.every(o=>plan.workflow!.watch_orders!.some(t=>t.ticket===o.ticket&&t.status==="position"));
@@ -490,7 +491,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const showHistory=!!((account.watch_v1&&group==="ended"&&presentation.key==="closed"&&!outstanding&&!review?.orders.length)||replay || plan.state==="archived" || (plan.state==="completed" && tone==="ended" && review?.complete && !review.orders.length));
   const closedCard=account.watch_v1&&!freshDraft&&!deferredArchive&&showHistory&&group==="ended"&&presentation.key==="closed"&&!!plan.approved_version&&
     plan.state!=="archived"&&!outstanding&&!review?.orders.length;
-  const pendingCard=account.watch_v1&&group==="watch"&&!held&&!showHistory&&!unapprovedRevision&&
+  const pendingCard=account.watch_v1&&group==="watch"&&!held&&!showHistory&&(!unapprovedRevision||!!revisionNotice)&&
     !terminal&&!plan.workflow?.position_conflict&&review?.complete&&review.orders.some(o=>o.status==="pending")&&
     review.orders.length===plan.workflow?.watch_orders?.length&&review.orders.every(o=>plan.workflow!.watch_orders!.some(t=>t.ticket===o.ticket&&t.status===o.status));
   const showEntry=!filledEntry && !terminal && !unapprovedRevision && step?.module==="entry" && plan.approved_spec && !positions.length && !stopped;
@@ -507,9 +508,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const nextCard={account,plan,cached:!!cached||!online,navigate,status:statusLine,showOrders};
   const entryCard=account.watch_v1&&group==="watch"&&showEntry&&!plan.workflow?.position_conflict&&
     (pendingCard||(!review?.orders.length&&!plan.workflow?.watch_orders?.length&&plan.spec.entry_policy?.mode==="touch_v1"));
-  const checkCard=account.watch_v1&&group==="attention"&&plan.approved_version&&!unapprovedRevision&&!showHistory&&!overview&&
-    !waitingForApproval&&!unbound&&plan.workflow?.group==="processing"&&
-    ["unknown","positionConflict","paused","unmanaged","stopped","interrupted","unfilled","withdrawn","entry_refused","rejected","reconcile","renewal","unfinished"].includes(presentation.key);
+  const checkCard=account.watch_v1&&group==="attention"&&plan.approved_version&&!showHistory&&!unbound&&plan.workflow?.group==="processing";
   const statusBody=<>
         {tone === "unknown" ? <>
           <p role="alert">先在 MT4 核对当前订单和历史。确认前请勿重复提交。</p>
@@ -603,6 +602,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       </div>
     </MobileSheet>
     {statusHelp.overlays}
+    {revisionNotice && !showHistory && <div className="plan-revision-note" role="status">{revisionNotice}</div>}
     {gap && <section className="plan-detail-card" aria-label="中断记录">
       <p>值守中断 · {reasons[gap.reason] || gap.reason}</p>
       <p>{displayTime(gap.since)} 起{gap.recovered_at && "，" + displayTime(gap.recovered_at) + " 恢复核验"}</p>
@@ -628,7 +628,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         status={(replay && historyLabel(replay)) || label}
         currency={currency} online={online} initial={replay} openPlan={openPlan}/></section> :
     held||overview ? <PlanOverview cached={cached} plan={plan} currency={currency} navigate={navigate}
-      watchHero={held?<><PlanNextCard {...nextCard}/><small className="watch-notice">外部通知 · {notificationStatus(account)}</small></>:undefined}
+      watchHero={held||checkCard?<><PlanNextCard {...nextCard} notice={checkCard?statusBody:undefined}/><small className="watch-notice">外部通知 · {notificationStatus(account)}</small></>:undefined}
       onAdd={presentation.single && editable ? ()=>navigate("edit") : undefined} disabled={disabled||busy}/> :
     checkCard&&!showEntry?<div className="oms-overview"><PlanNextCard {...nextCard} notice={statusBody}/></div>:
     showEntry ?
@@ -689,7 +689,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     </section>}
     {waitingForApproval && <ManualReview review={impact} checked={checked} acknowledge={v=>setAccepted(v?impact?.impact_digest:undefined)}
         locked={busy}/>}
-    {waitingForApproval && <section className="plan-detail-card" aria-label="待批准规则">
+    {waitingForApproval && !(held && revisionNotice) && <section className="plan-detail-card" aria-label="待批准规则">
       {plan.entry_summary && <p>{plan.entry_summary.text}</p>}
       {deferredDraft && <p role="status">{currentReview ? currentReview.message : "正在核对入场条件…"}</p>}
       <ExitQueueReview queue={currentReview?.queue}/>
@@ -731,7 +731,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
           if(chart&&!chart.disabled)chart.click();else navigate("rules");
         }}>查看趋势线</Button>}
       </div>,footer)}
-    {held && footer && !actionFooter && createPortal(
+    {held && footer && !actionFooter && !unapprovedRevision && createPortal(
       <div className="mobile-sheet-actions trading-actions oms-actions">
         <Button variant="outline" onClick={()=>navigate("positions")}>查看持仓 · {positions.length}</Button>
         <Button disabled={disabled||busy} onClick={()=>navigate("edit")}>调整计划</Button>

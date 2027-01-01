@@ -139,7 +139,8 @@ def protection_revision(db, acct, plan, spec, orders, selected, at, result):
             guards[alias] = step
     for alias, order in orders.items():
         quote = acct.snapshot["quotes"].get(order["symbol"])
-        if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+        if (targets or acct.identity["environment"] != "demo" or result.get("excluded_pending")) and (
+                not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS):
             fail("QUOTE_STALE", "等待最新报价")
         if Decimal(order["sl"]) <= 0:
             fail("WATCH_POLICY", "请先核实每票有效止损")

@@ -1044,9 +1044,11 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     phrase||(hasRecentQuote?"填写目标价，或手动选择挂单方式。":"暂无最新报价，请手动选择挂单方式。");
   const hasRules = entryEnabled || rules.length > 0 || !!scale;
   const scopeReady = !!symbol && !!side;
+  const allowRestingReview=account.identity.environment==="demo" && rolling && !hasRecentQuote &&
+    capability?.trade_allowed && !account.blockers.length && capability.gtc?.rolling;
   const watchError=!watch?"":!symbol||!side?"请选择品种和方向":gtcIssue||(!instrument||points.length!==2?"请核对趋势线锚点":
     !validDecimal(loss)||!validDecimal(risk)?"请填写允许亏损和账户风险上限":
-    !hasRecentQuote||!capability?.gtc?.can_submit?"等待新鲜报价及挂单许可":
+    !allowRestingReview&&(!hasRecentQuote||!capability?.gtc?.can_submit)?"等待新鲜报价及挂单许可":
     guard&&root?.trend&&(Number(guard.value)-Number(root.trend.price))*(side==="buy"?1:-1)<=0?"保本须在当前挂价的盈利方向":
     !validDecimal(sl)||!validParts(parts)||!allocation.length?"请核对固定止损、手数与份数":
     guard&&!validDecimal(guard.value??"")?"请填写保本触发价":showTp&&!validDecimal(tp)?"请填写固定止盈":

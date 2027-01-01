@@ -262,3 +262,15 @@ button.metrics:not([data-slot]) {
     .entry-watch-prices strong { margin:0; }
   }
 }
+
+.plan-sheet .plan-revision-note, .plan-sheet .plan-rule-changes {
+  background:color-mix(in srgb,var(--accent) 8%,var(--surface));
+  border-radius:12px;
+  color:var(--text);
+  padding:10px 12px;
+  font-size:.875rem;
+  line-height:1.55;
+  overflow-wrap:anywhere;
+}
+.plan-sheet .plan-rule-changes { margin:0 0 12px; }
+.plan-sheet .plan-rule-changes b,.plan-sheet .plan-revision-note { color:var(--accent); }

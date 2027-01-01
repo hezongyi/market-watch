@@ -979,6 +979,23 @@ const server = http.createServer(async (req, res) => {
      await page.screenshot({path:path.join(out,pending?'watch-pending.png':'watch-held.png')});
    }
    assert.deepEqual(errors,[]);
+   const previous={...active};
+   active.version=2;
+   active.workflow={...wf,active_version:1,candidate_version:2,phase:'fixed_stop',positions:3,
+     pending:0,watch_orders:orders,watch_verified_at:Date.now()};
+   active.broker_review={...previous.broker_review,orders};
+   active.spec={...signed,steps:[...signed.steps,{id:'draftOnly',module:'exit',
+     condition:{source:'mt4_r_v1',kind:'at_or_above',threshold:'3'},
+     intent:{action:'close',original_fraction:'1/3'}}]};
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+   await expect(dialog().locator('.plan-next-card .entry-plot')).toBeVisible();
+   await expect(dialog().locator('.plan-next-card')).not.toContainText('3R');
+   await expect(dialog().locator('.plan-revision-note')).toContainText('v2 待批准');
+   await expect(dialog().locator('.plan-rule-changes')).toContainText('3R · 原仓 1/3');
+   await expect(dialog().getByRole('button',{name:'审阅修改',exact:true})).toBeVisible();
+   Object.assign(active,previous);
    // All three orders share an R basis. Changing a ticket in the rule list must not change the hero.
    const uniform=orders.map(o=>({...o,open_price:'1.10000',sl:'1.10000',tp:'0'}));
    const exits=uniform.map((o,i)=>({id:'exit'+i,module:'exit',intent:{...intent,action:'close',lots:['0.01','0.02','0.02'][i]},

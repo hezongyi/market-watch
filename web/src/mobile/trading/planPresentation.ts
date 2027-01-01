@@ -313,7 +313,7 @@ export function versionNote(p: Plan) {
   if (!p.approved_version || p.approved_version === p.version || (w && !w.candidate_version)) return;
   const active = w?.running && w.active_version === p.approved_version;
   const old = active ? (w?.managing ? "仍在管理" : "仍在值守") : "";
-  const expired = (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now();
+  const expired = draftDeadline(p) <= Date.now();
   return (
     "v" +
     p.version +
@@ -447,7 +447,7 @@ export function planPresentation(p: Plan): Presentation {
   else if (key === "renewal") view.detail = "仍有 " + w.positions + " 笔持仓 · 动态管理已停止";
   else if (key === "paused" && w.pending) view.detail = "仍有挂单，撤单确认前可能成交";
   else if (key === "pending") view.detail = p.entry_preparation?.opening?.branch==="retest" && p.watch?.next ? p.watch.next : "等待成交或撤单确认";
-  if (key === "candidate" && (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now())
+  if (key === "candidate" && draftDeadline(p) <= Date.now())
     view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;
   if (w.freshness === "stale" && w.pending > 0) notes.push("挂单为上次记录，等待核对");

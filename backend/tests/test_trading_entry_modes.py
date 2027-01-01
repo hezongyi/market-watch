@@ -1124,7 +1124,8 @@ def test_pending_journal_rejection_outcome(database, account_id, reason, expecte
         assert not bridge.dispatch(db, acct, 1)
 
 
-def test_watch_append_r_after_pending_fill(database, account_id, tmp_path, monkeypatch):
+@pytest.mark.parametrize("closed", [False, True])
+def test_watch_append_r_after_pending_fill(database, account_id, tmp_path, monkeypatch, closed):
     from copy import deepcopy
     from decimal import Decimal
 
@@ -1167,12 +1168,28 @@ def test_watch_append_r_after_pending_fill(database, account_id, tmp_path, monke
         bridge.sync(db, acct, 1, s.Snapshot.model_validate(snap))
         saved = service.save_plan(db, acct, request)
         quote(acct, "1.10000")
+        if closed:
+            acct.snapshot["quotes"]["EURUSD"]["observed_at"] -= 60000
         check = service.preview(db, acct, plan)
+        if closed:
+            assert check["deferred_levels"] == ["r1", "r2", "r3", "r4"]
+            assert not check["immediate"]
+            quote(acct, "1.10000")
+            assert service.preview(db, acct, plan)["review_digest"] != check["review_digest"]
+            acct.snapshot["quotes"]["EURUSD"]["observed_at"] -= 60000
         assert not check["issues"]
         assert [Decimal(x["lots"]) for x in check["steps"][2:]] == [Decimal("0.01")] * 3
         service.apply_plan(db, acct, s.ApplyPlan(account_id=acct.id, plan_id=pid, version=2,
             approved_version=1, digest=saved["digest"], review_digest=check["review_digest"],
             idempotency_key="apply-r"))
+        if closed:
+            management.tick(db, acct)
+            quote(acct, "1.10000")
+            instruments = acct.snapshot["instruments"]
+            acct.snapshot = {**acct.snapshot, "instruments": [
+                dict(item, trade_allowed=False) for item in instruments]}
+            management.tick(db, acct)
+            acct.snapshot = {**acct.snapshot, "instruments": instruments}
         assert len(list(db.scalars(select(m.Command)))) == 1
     for n in range(1, 5):
         with database.begin() as db:

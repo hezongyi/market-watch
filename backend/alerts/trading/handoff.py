@@ -572,7 +572,8 @@ def review_batch(db, acct, plan, spec, at, result):
             if old:
                 old["state"] = "kept"
             remaining[alias] = revisions.check_action(acct, at, anchors[alias], orders[alias],
-                step, remaining[alias], completed, check, result, db=db, position_id=spec.positions.get(alias))
+                step, remaining[alias], completed, check, result, db=db, position_id=spec.positions.get(alias),
+                defer_levels=watch_edit and not result.get("excluded_pending"))
         if set(orders) != {a for a,k in seen}:
             fail("INCOMPLETE_SCOPE", "每笔持仓都需要明确管理规则")
     except CapabilityError as err:

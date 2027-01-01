@@ -194,6 +194,11 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         stamp = quote["observed_at"]
         quote["observed_at"] -= 60000
         assert "REVIEW_CHANGED" in workflow_actions.preview(db, acct, row, ctx)["issues"]
+        with monkeypatch.context() as closure:
+            closure.setattr("alerts.trading.entry_session.closed", lambda *a: True)
+            waiting = workflow_actions.preview(db, acct, row, ctx)
+            assert not waiting["issues"] and waiting["deferred_entry"]
+            assert "MARKET_CLOSED" in waiting["waiting"] and not waiting["immediate"]
         quote["observed_at"] = stamp
         line["reference_end"] = 2
         with pytest.raises(CapabilityError, match="重新审阅"):
@@ -201,7 +206,18 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         with pytest.raises(CapabilityError, match="重新审阅"):
             entry_preparation.approve(db, acct, schemas.ApprovePlan(**request), ctx=ctx)
         assert not db.query(m.Command).count()
-        workflow_actions.start(db, acct, preview(), ctx)
+        if frame == "H4" and not amendment:
+            with monkeypatch.context() as closure:
+                closure.setattr("alerts.trading.entry_session.closed", lambda *a: True)
+                quote["observed_at"] -= 60000
+                workflow_actions.start(db, acct, preview(), ctx)
+                from alerts.trading import management
+                management.tick(db, acct)
+                assert not db.query(m.Command).count()
+                acct.snapshot = {**acct.snapshot, "quotes": {**acct.snapshot["quotes"],
+                    "EURUSD": {**quote, "observed_at": stamp}}}
+        else:
+            workflow_actions.start(db, acct, preview(), ctx)
     for expected in ("0.01", "0.02", "0.02"):
         tick(database, account_id)
         command, _ = roundtrip(database, account_id, broker)
