@@ -582,7 +582,7 @@ export default function TradingPage({ online, target, session, openChart, practi
             active={!!monthlySelection || historyFiltered(historyFilters)} onClick={openFilters} />
           {!monthlySelection&&<HeaderIconButton icon={LayoutGrid} label="查看历史盈亏分布" aria-haspopup="dialog" aria-expanded={archivePnlOpen}
             active={!!historyFilters.symbol} onClick={()=>setArchivePnlOpen(true)} />}
-        </> : tab === "orders" && !archived ? <HeaderIconButton icon={Plus} label="市价开仓"
+        </> : tab === "orders" && !virtual && !archived ? <HeaderIconButton icon={Plus} label="市价开仓"
           disabled={!account} onClick={() => setDirectAccountId(account?.id ?? "")} /> : tab === "plans" && !archived && <HeaderIconButton ref={createPlanButton} icon={Plus} label="新建交易计划" aria-haspopup="dialog" aria-expanded={createMenu}
           disabled={!canDraft} onClick={() => setCreateMenu(true)} />}
       </div>
