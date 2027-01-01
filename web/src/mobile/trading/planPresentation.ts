@@ -345,6 +345,11 @@ export function planPresentation(p: Plan): Presentation {
     return present("unknown", base.tone === "unknown" ? base.detail : undefined);
   if (w && !["processing", "watching", "ended"].includes(w.group))
     return present("reconcile", "分组待确认，数量暂不完整");
+  if (w && group === "watch" && ["unstable", "recovering", "reconnecting"].includes(phase ?? "") &&
+      ["QUOTE_STALE", "FX_QUOTE_STALE"].includes(w.reason_code))
+    return present("quoteWait", w.touch_progress?.pending ? "等待有效报价，已有挂单仍可能成交" : undefined);
+  if (w && group === "watch" && phase === "managed" && w.reason_code === "MARKET_CLOSED")
+    return present("sessionWait");
   if (w && group === "watch" && w.reason_code === "ANALYSIS_INPUT_PENDING" &&
       ["unstable", "recovering", "reconnecting"].includes(phase ?? "")) {
     const progress = w.touch_progress;

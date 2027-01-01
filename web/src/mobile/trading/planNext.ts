@@ -240,6 +240,10 @@ export function planNext(account: Account, plan: Plan, cached: boolean, now: num
     if (plan.rules?.some((x) => x.quantity_issue || ["unknown", "interrupted", "unverified"].includes(x.state)))
       return { title: "核对管理规则", state: "待核对", lines: ["请查看规则和执行记录"] };
     if (held) {
+      if (w?.phase === "managed" && w.reason_code === "MARKET_CLOSED")
+        return { title: "等待开市", lines: ["开市后自动核验持仓和行情"] };
+      if (w && ["QUOTE_STALE", "FX_QUOTE_STALE"].includes(w.reason_code))
+        return { title: "等待行情", lines: ["报价更新后自动核验保护和平仓条件"] };
       if (w?.interruption || ["recovering", "reconnecting", "unstable"].includes(w?.phase ?? ""))
         return { title: "等待恢复值守", lines: ["按上次核实的持仓显示"] };
       if (groups.length === 1) {

@@ -1183,7 +1183,22 @@ def test_watch_append_r_after_pending_fill(database, account_id, tmp_path, monke
             approved_version=1, digest=saved["digest"], review_digest=check["review_digest"],
             idempotency_key="apply-r"))
         if closed:
+            from alerts.trading import workflow, workflow_issues, broker_sessions
+            from alerts.storage import Preference
             management.tick(db, acct)
+            db.flush()
+            at = now_ms()
+            gap = dict(id="weekend", version=2, reason="QUOTE_STALE", since=at - 3600000)
+            db.merge(Preference(key="oms.watch_gaps." + acct.id, value={pid: gap}))
+            db.flush()
+            with monkeypatch.context() as sessions:
+                for market, expected in [("waiting", "QUOTE_STALE"), ("closed", "MARKET_CLOSED")]:
+                    sessions.setattr(broker_sessions, "status", lambda *_: {"phase": market})
+                    w = workflow.read(db, acct, pid, sample=at)[0]["workflow"]
+                    assert w["group"] == "watching" and w["running"] and w["reason_code"] == expected
+                    assert (w["phase"] == "reconnecting") == (market == "waiting")
+                    assert w["watch_gap"] == gap
+                workflow_issues.scan(db, acct, at)
             quote(acct, "1.10000")
             instruments = acct.snapshot["instruments"]
             acct.snapshot = {**acct.snapshot, "instruments": [

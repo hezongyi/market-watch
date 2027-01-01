@@ -154,6 +154,11 @@ assert.equal(fixedStop.group,'watch');
 assert.equal(fixedStop.label,'固定止损');
 assert.match(fixedStop.detail,/未设置动态管理/);
 const gtc={...spec,entry_policy:{mode:'touch_v1',parts:3},expires_at:null,management_end:'until_flat'};
+for (const phase of ["unstable","recovering","reconnecting"]) {
+  assert.equal(present(phase,"watching",{reason_code:"QUOTE_STALE"}).label,"等待行情");
+}
+assert.equal(present("managed","watching",{reason_code:"MARKET_CLOSED"}).label,"等待开市");
+assert.equal(present("unknown","processing",{reason_code:"QUOTE_STALE"}).key,"unknown");
 const offline={phase:'reconnecting',group:'watching',reconnecting:true,touch_progress:{verified_at:12345}};
 const reconnecting=show({state:'active',spec:gtc,approved_spec:gtc,workflow:offline});
 assert.equal(reconnecting.group,'watch');
