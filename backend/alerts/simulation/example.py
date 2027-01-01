@@ -88,6 +88,14 @@ def example(buy):
     )
 
 
+def dealer_closures(symbol):
+    gold = symbol == "XAUUSD"
+    daily = (
+        [dict(start=d * 1440 + 17 * 60, end=d * 1440 + 18 * 60) for d in range(4)] if gold else []
+    )
+    return [*daily, dict(start=4 * 1440 + 17 * 60, end=6 * 1440 + (18 if gold else 17) * 60)]
+
+
 def seed(
     db,
     snap,
@@ -100,17 +108,37 @@ def seed(
     suffix="",
     closed_interval=None,
 ):
-    manifest = {}
+    # Only the isolated dealer is governed by this synthetic NY17 schedule.
+    # The real bound revision is still verified before freezing a validation.
+    evidence = "https://github.com/hezongyi/market-watch/blob/9472f5e3/backend/alerts/domain.py"
+    profile = dict(
+        revision="isolated-ny17-v1",
+        source_session=dict(
+            source="isolated",
+            channel="tape",
+            environment="simulation",
+            provider_symbol=symbol,
+            account_scope="public",
+            timezone="America/New_York",
+            reviewed_start=st.instant(first - first % 60000).isoformat(),
+            reviewed_end=st.instant(at - at % 60000 + 366 * 24 * HOUR).isoformat(),
+            evidence_url=evidence,
+            applicability="Isolated virtual dealer only. No broker schedule certification.",
+            weekly_closures=dealer_closures(symbol),
+        ),
+        closures=[],
+    )
+    manifest = {"calendar_profile": profile}
     if closed_interval:
         left, right = closed_interval
         manifest["calendar_profile"] = {
-            "revision": "isolated-session",
+            **profile,
             "closures": [
                 dict(
                     start=st.instant(left).isoformat(),
                     end=st.instant(right).isoformat(),
                     reason="Verified closed interval in frozen validation input",
-                    source="https://github.com/hezongyi/market-watch/blob/9472f5e3/backend/alerts/domain.py",
+                    source=evidence,
                 )
             ],
         }
@@ -123,6 +151,7 @@ def seed(
             source="isolated",
             symbol=symbol,
             calendar="ny17",
+            calendar_profile=profile,
             precision=5,
         ),
         st.MarketDataset(

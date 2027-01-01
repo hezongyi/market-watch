@@ -136,3 +136,57 @@ def test_position_only_version_keeps_verified_ticket_targets():
         "Q05",
         "Q06",
     ]
+
+
+def test_virtual_calendar_skips_weekend_but_keeps_weekday(monkeypatch):
+    from unittest.mock import patch
+
+    from alerts.config import settings
+    from alerts.simulation.scenarios import scenario
+
+    data = validation_fixture()
+    for key in (
+        "oms_watch_accounts",
+        "oms_touch_accounts",
+        "oms_trend_pending_accounts",
+        "oms_ticket_terms",
+    ):
+        monkeypatch.setattr(settings, key, getattr(settings, key))
+    with patch.object(settings, "database_url", "sqlite://"), scenario(data) as run:
+        run.initialize()
+        signal = schemas.PlanSpec.model_validate(run.spec).steps[0].condition.signal
+        with run.factory.begin() as db:
+            calendar = closed_market.managed_exit.bound_calendar(db, signal)
+            assert calendar(START)
+            assert not calendar(START + 4 * 24 * HOUR)
+            assert calendar(START + 6 * 24 * HOUR)
+
+            from alerts.trading.entry_signal import require_close_tail
+
+            partial = dict(bar=dict(start=START - HOUR, end=START, complete=False))
+            with pytest.raises(CapabilityError, match="尾分钟"):
+                require_close_tail(db, signal, partial)
+            run.tape.minutes.setdefault("EURUSD", {})[START - 60000] = dict(
+                start=START - 60000, end=START, complete=True, source_confirmed=True
+            )
+            require_close_tail(db, signal, partial)
+            run.tape.minutes["EURUSD"][START - 60000].pop("source_confirmed")
+            with pytest.raises(CapabilityError, match="尾分钟"):
+                require_close_tail(db, signal, partial)
+
+
+@pytest.mark.parametrize("symbol", ["EURUSD", "USDCAD", "XAUUSD"])
+def test_virtual_week_matches_dealer_including_maintenance(symbol):
+    from zoneinfo import ZoneInfo
+
+    from alerts.domain import Calendar, scheduled_open
+    from alerts.simulation.example import dealer_closures
+    from alerts.storage import instant
+
+    spans = dealer_closures(symbol)
+    for t in range(START, START + 7 * 24 * HOUR, 30 * 60000):
+        local = instant(t).astimezone(ZoneInfo("America/New_York"))
+        minute = local.weekday() * 1440 + local.hour * 60 + local.minute
+        assert scheduled_open(instant(t), Calendar.NY17, gold=symbol == "XAUUSD") == (
+            not any(s["start"] <= minute < s["end"] for s in spans)
+        )

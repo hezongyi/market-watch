@@ -32,7 +32,7 @@ class Tape:
             raise ValueError("Market closed")
         start, end = period(self.at, "M1", "ny17")
         row = self.minutes.setdefault(symbol, {}).setdefault(
-            start, dict(start=start, end=end, open=b, high=b, low=b)
+            start, dict(start=start, end=end, open=b, high=b, low=b, synthetic=True)
         )
         row.update(high=max(row["high"], b), low=min(row["low"], b), close=b)
         self.quotes[symbol] = dict(
