@@ -354,7 +354,7 @@ def test_snapshot_refresh_requires_same_management_and_ticket_state():
         enabled=True,
         sequence=4,
         generation=2,
-        snapshot=dict(captured_at=5000, orders=[order]),
+        snapshot=dict(captured_at=5000, gateway_workflow=14, orders=[order]),
     )
     with Session(engine) as db:
         db.add(m.Plan(id="plan", account_id=acct.id, state="active", version=2, approved_version=1))
@@ -375,12 +375,14 @@ def test_snapshot_refresh_requires_same_management_and_ticket_state():
         for key, value in (
             ("instruments", [{"stop_distance": "1", "trade_allowed": False}]),
             ("broker_halts", ["EURUSD"]),
+            ("gateway_workflow", 13),
             ("pending_gtc_v1", True),
             ("reconcile_next_snapshot", True),
         ):
+            original = dict(acct.snapshot)
             acct.snapshot[key] = value
             assert not compatible(db, acct, guarded)
-            del acct.snapshot[key]
+            acct.snapshot = original
         control.facts = {"scope_version": 2}
         assert not compatible(db, acct, guarded)
         control.facts = {}
