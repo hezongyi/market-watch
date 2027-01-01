@@ -23,3 +23,11 @@
 - 共用源为 TradingPage，组件树通过 TradingEnvironment 获取交易客户端、报价和时间。虚拟入口有独立路由基址，交易会话无正式账户缓存。CI 执行 web/tests/oms-environment.cjs。正式 R6 浏览器回归和金额格式测试在本机 Docker 通过。
 - 390 像素浏览器在内部网络使用独立 SQLite API 和合成登录，未连接 mw-dev。多空均完成 2 次换柱、三票成交、分票保本、全部止盈。第一次做多暴露结束详情未接历史，补上后做空计划显示余仓 0、余单 0、已实现 17.40 USD。样例批准使用虚拟时间，期间仅请求 session 和 simulations。截图保存在本地 artifacts/v215/out，未用作开发实例验收凭证。
 - test_simulation_sessions.py 在同一会话跨进程恢复，每一动作复查原幂等键，检查真实业务表为空，结束后清空检查点。与隔离测试及原交易 MCP 测试合跑 29 项通过。仅凭这些测试尚不能判定所有 D 项通过。
+
+## B3 快速验证阶段记录（尚未签收）
+
+2027-01-01，本机 Docker，EURUSD H1 合成多空样例。路径为新建计划审阅 → 验证计划，或计划管理 → 验证计划。在计划页更多操作 → 计划验证记录重新打开。报告不提供下单入口。恢复旧镜像时保留 bk72 存储。
+
+- 后端 `pytest backend/tests/test_validation.py backend/tests/test_oms_lab.py backend/tests/test_simulation_sessions.py backend/tests/test_trading_mcp.py` 首轮 33 项通过。独立审查后增加并发限制、来源检查、过期快照拒绝及字段白名单，单跑 test_validation.py 共 4 项通过。已覆盖当前挂单或持仓冻结、非样例行情标识、逐票保本及平仓核对、只读授权、原计划不变、重复提交、撤权拒读。使用真实隔离子进程运行合成输入。
+- 前端 `npm run build:ui` 和 `MOBILE_WATCH_R6=1 node tests/mobile-trading.browser.cjs` 通过。合成接口验证从计划管理提交、轮询、展开场景和从记录重新读取。截图位于本机 artifacts/v215/out/check3/watch-validation.png。浏览器使用合成响应，尚不能证明开发实例接口联通。
+- 尚待完成候选保护、账户多计划占用、图表、极端轨迹、留存和性能等专项。缺少可独立核对的 ATR 序列时不宣称改价正确。未触及真实账户交易或外发通知。

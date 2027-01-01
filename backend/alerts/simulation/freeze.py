@@ -1,0 +1,265 @@
+"""Bounded read side. Never serialize a broker identity, user credential or approval."""
+
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from .. import storage as st
+from ..capabilities.context import CapabilityError
+from ..config import settings
+from ..domain import Calendar, scheduled_open
+from ..trading import managed_exit, workflow
+from ..trading import models as m
+from ..trading import schemas as s
+from ..trading.domain import ACTIVE, blockers, digest, fail
+
+
+def identify(db, acct, q):
+    if q.draft_spec:
+        return None, q.draft_spec
+    row = db.get(m.Plan, q.plan_id)
+    if not row or row.account_id != acct.id:
+        fail("NOT_FOUND", "计划不可用")
+    if q.version not in {row.version, row.approved_version} or not q.version:
+        fail("VERSION_CONFLICT", "计划版本已变化，请刷新")
+    rev = db.get(m.Revision, (row.id, q.version))
+    return row, s.PlanSpec.model_validate(rev.spec)
+
+
+def stamp(acct):
+    return dict(
+        generation=acct.generation,
+        sequence=acct.sequence,
+        captured_at=acct.snapshot.get("captured_at"),
+    )
+
+
+def inspect(db, acct, row, spec, at):
+    snap = acct.snapshot
+    blockers_now = list(blockers(acct, at))
+    symbol = spec.steps[0].intent.symbol if spec.steps else None
+    quote = snap.get("quotes", {}).get(symbol)
+    market = (
+        scheduled_open(st.instant(at), Calendar.NY17, gold=symbol == "XAUUSD")
+        if symbol in {"EURUSD", "USDCAD", "XAUUSD"}
+        else None
+    )
+    if not quote or not 0 <= at - quote["observed_at"] <= 15000:
+        blockers_now.append("QUOTE_STALE")
+    from ..trading.session_exceptions import market_health
+
+    state = market_health(db, acct, at).get("states", {}).get(symbol, {})
+    rule = next((r for r in snap.get("instruments", []) if r["symbol"] == symbol), None)
+    if symbol in snap.get("broker_halts", {}) or state.get("phase") == "closed":
+        market = False
+    if snap.get("reconcile_next_snapshot"):
+        blockers_now.append("DEPENDENCY_PENDING")
+    if snap.get("protection_conflicts"):
+        blockers_now.append("PROTECTION_CHANGED")
+    if (
+        not rule
+        or not rule.get("trade_allowed")
+        or rule.get("version") != spec.steps[0].intent.rule_version
+    ):
+        blockers_now.append("INSTRUMENT_CHANGED")
+    if market is False:
+        blockers_now.append("MARKET_CLOSED")
+    if not acct.enabled:
+        blockers_now.append("ACCOUNT_DISABLED")
+    current = {}
+    if row and row.approved_version:
+        plan = workflow.read(db, acct, only=row.id)
+        if plan:
+            w = plan[0]["workflow"]
+            current = {
+                k: w.get(k)
+                for k in (
+                    "phase",
+                    "group",
+                    "watch_verified_at",
+                    "last_evaluated_at",
+                    "watch_reliable",
+                    "positions",
+                    "pending",
+                    "minute_backlog",
+                    "interruption",
+                    "touch_update",
+                )
+            }
+            if w.get("minute_backlog"):
+                blockers_now.append("MINUTE_BACKLOG")
+            orders = w.get("watch_orders") or []
+            current["protected"] = sum(Decimal(o.get("sl") or "0") > 0 for o in orders)
+            current["tickets"] = len(orders)
+            if current["protected"] < len(orders):
+                blockers_now.append("STOP_MISSING")
+            if not w.get("watch_reliable") or w.get("interruption"):
+                blockers_now.append("WATCH_UNVERIFIED")
+    if db.scalar(
+        select(m.Command.id)
+        .where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE))
+        .limit(1)
+    ):
+        blockers_now.append("COMMAND_PENDING")
+    return dict(
+        checked_at=at,
+        stamp=stamp(acct),
+        symbol=symbol,
+        quote_at=quote and quote["observed_at"],
+        market_open=market,
+        blockers=sorted(set(blockers_now)),
+        workflow=current,
+    )
+
+
+def freeze(db, acct, q):
+    at = st.now_ms()
+    row, spec = identify(db, acct, q)
+    if q.origin == "current":
+        if (
+            not row
+            or q.version != row.approved_version
+            or not q.snapshot
+            or q.snapshot.model_dump() != stamp(acct)
+        ):
+            fail("VERSION_CONFLICT", "当前快照或生效版本已变化，请刷新")
+    check = inspect(db, acct, row, spec, at)
+    data = dict(
+        check=check,
+        origin=q.origin,
+        version=q.version,
+        plan_id=q.plan_id,
+        digest=digest(spec.model_dump(mode="json")),
+        at=at,
+        missing=[],
+    )
+    if q.mode == "check":
+        return data
+    missing = data["missing"]
+    snap = acct.snapshot
+    if not spec.steps or not spec.touch or not spec.steps[0].condition.signal:
+        missing.append("需要已绑定的触价趋势线计划")
+        return data
+    step = spec.steps[0]
+    signal = step.condition.signal
+    symbol = step.intent.symbol
+    contract = next((r for r in snap.get("instruments", []) if r["symbol"] == symbol), None)
+    quote = snap.get("quotes", {}).get(symbol)
+    if not contract or not quote or not snap.get("complete"):
+        missing.append("缺少完整合约、双边报价或账户快照")
+        return data
+    if (
+        acct.identity["currency"] != "USD"
+        or symbol not in ("EURUSD", "USDCAD", "XAUUSD")
+        or signal.calendar != "ny17"
+    ):
+        missing.append("当前合约或交易日历尚无可核实的模拟模型")
+    if not signal.trend_pending_v1 or len(signal.points) != 2:
+        missing.append("缺少两个锚点或滚动策略")
+        return data
+    if not all(
+        acct.id in accounts
+        for accounts in (
+            settings.oms_watch_accounts,
+            settings.oms_touch_accounts,
+            settings.oms_trend_pending_accounts,
+        )
+    ):
+        missing.append("账户未开启触价值守能力")
+    if "COMMAND_PENDING" in check["blockers"]:
+        missing.append("账户存在未决指令，需先核对")
+    if q.origin == "current":
+        from .current import capture
+
+        if not check["workflow"].get("watch_reliable") or "STOP_MISSING" in check["blockers"]:
+            missing.append("当前票据或保护证据不完整")
+        else:
+            capture(db, acct, row, data)
+    elif snap.get("orders"):
+        missing.append("存量票据及额度占用需核实")
+    if missing:
+        return data
+    from ..mt4_continuation import sources
+    from ..trading.service import capture_sources, check_terminal
+
+    selected = sources(db, acct, ready=False).get(symbol) or capture_sources(
+        db, {symbol}, calendars=("ny17",)
+    ).get(symbol)
+    revision = db.get(st.CompositeRevision, signal.revision_id)
+    if (
+        not selected
+        or not revision
+        or any(
+            selected.get(k) != getattr(signal, k)
+            for k in ("composite_id", "revision_id", "calendar")
+        )
+        or signal.mapping_id not in (None, revision.mapping_id)
+        or signal.history_version_id not in (None, revision.history_version_id)
+    ):
+        missing.append("当前账户行情来源或版本不匹配")
+        return data
+    try:
+        check_terminal(db, acct, revision, symbol)
+        bars = managed_exit.candles_covering(db, signal, symbol, at, signal.points[0].start)
+        managed_exit.trend_window(db, signal, bars, signal.points, at)
+    except (CapabilityError, ValueError):
+        missing.append("锚点或已确认参考柱不可用")
+        return data
+    if not bars or len(bars) > 3000:
+        missing.append("参考柱为空或超出演练容量")
+        return data
+    data["bars"] = [
+        {
+            k: b[k]
+            for k in (
+                "start",
+                "end",
+                "open",
+                "high",
+                "low",
+                "close",
+                "complete",
+                "observed_minutes",
+                "source_confirmed",
+                "time_closed",
+            )
+            if k in b
+        }
+        for b in bars
+    ]
+    data["spec"] = spec.model_dump(mode="json", exclude_unset=True)
+    data["spec"]["title"] = "Validation"
+    s.PlanSpec.model_validate(data["spec"])
+    if spec.entry_draft_v1:
+        missing.append("草稿尚未配置完整")
+    data["source"] = {
+        k: getattr(signal, k) for k in ("composite_id", "revision_id", "timeframe", "calendar")
+    }
+    data["contract"] = s.Instrument.model_validate(contract).model_dump(mode="json")
+    data["quote"] = {k: quote[k] for k in ("bid", "ask", "observed_at")}
+    data["terms"] = (
+        settings.oms_ticket_terms[acct.id].model_dump(mode="json")
+        if acct.id in settings.oms_ticket_terms
+        else {}
+    )
+    data["account"] = {
+        k: snap[k]
+        for k in (
+            "balance",
+            "equity",
+            "free_margin",
+            "pending_gtc_v1",
+            "file_pending_gtc_v1",
+            "ticket_identity_v1",
+            "file_ticket_identity_v1",
+            "pending_fill_identity_v1",
+            "trading_allowed",
+            "broker_credit",
+            "closed_net",
+            "pending_expiry_v1",
+            "split_pending_expiry_v1",
+            "pending_expiry_receipt_v1",
+        )
+        if k in snap
+    }
+    return data

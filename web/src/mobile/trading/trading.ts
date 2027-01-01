@@ -146,7 +146,7 @@ type DirectEntry = { remaining_slots?:number; fees?:Record<string,{minimum:strin
   daily_limit: number; used: number; remaining: number; reset_at?: number };
 export type TrendPending = {missed:"wait"|"end"|"chase"; max_chase_r?:string; window_minutes?:number;
   invalidation?:{price:string;direction:"above"|"below";confirmation:"touch"|"close";timeframe?:"H1"|"H4"|"D1"}};
-export type Account = {watch_v1?:boolean;watch_health?:{market?:{
+export type Account = {sequence?:number;watch_v1?:boolean;watch_health?:{market?:{
   calendar:"current"|"limited"|"unavailable"|"unsupported";retry_at?:number|null;
   states:Record<string,{phase:string;until?:number|null}>
 };checked_at?:number;worker?:number|null;notifications:string};touch_entry_v1?:boolean;until_flat_available?:boolean; trend_pending?:{gtc?:{required:number;admitted:boolean;missing:string[];reason?:string|null};format:number;required:number;current:boolean;admitted?:boolean;missing:Record<string,string[]>;

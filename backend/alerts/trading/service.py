@@ -552,7 +552,7 @@ def state(db, acct, query=None, *, workflow_view=False):
             "unknown_commands":[dict(id=c.id,plan_id=c.plan_id,symbol=c.payload.get("symbol")) for c in unresolved],
             "direct_entry": direct_entry_info(db, acct),
             "observed_at": acct.observed_at,
-            "blockers": blocked, "snapshot": snap, "generation": acct.generation,
+            "blockers": blocked, "snapshot": snap, "generation": acct.generation, "sequence": acct.sequence,
             "equity_risk": equity_view(acct, now_ms()), "page": page, "plans": plans}
 
 

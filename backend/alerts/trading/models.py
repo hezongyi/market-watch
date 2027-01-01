@@ -8,6 +8,7 @@ from sqlalchemy import (
     Index,
     String,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -330,3 +331,26 @@ class Simulation(Base):
     checkpoint: Mapped[dict] = mapped_column(JSON)
     view: Mapped[dict] = mapped_column(JSON)
     receipts: Mapped[dict] = mapped_column(JSON)
+
+
+class Validation(Base):
+    """One validation job, with immutable inputs and separately expirable evidence."""
+    __tablename__ = "oms_validations"
+    __table_args__ = (
+        UniqueConstraint("owner", "account_id", "request_key"),
+        Index("uq_validation_active_account","account_id",unique=True,
+              postgresql_where=text("status IN ('queued','running')"),
+              sqlite_where=text("status IN ('queued','running')")),
+    )
+    id: Mapped[str] = mapped_column(String(36),primary_key=True,default=uid)
+    owner: Mapped[str] = mapped_column(String(100))
+    account_id: Mapped[str] = mapped_column(String(36),index=True)
+    request_key: Mapped[str] = mapped_column(String(100))
+    intent: Mapped[str] = mapped_column(String(64))
+    plan_id: Mapped[str|None] = mapped_column(String(36))
+    mode: Mapped[str] = mapped_column(String(24))
+    status: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[int] = mapped_column(BigInteger,default=now_ms)
+    updated_at: Mapped[int] = mapped_column(BigInteger,default=now_ms)
+    frozen: Mapped[dict] = mapped_column(JSON)
+    report: Mapped[dict] = mapped_column(JSON)

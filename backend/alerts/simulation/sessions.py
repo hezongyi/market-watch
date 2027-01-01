@@ -17,7 +17,7 @@ from ..capabilities.registry import Capability
 from ..config import settings
 from ..storage import Audit, now_ms, transaction
 from ..trading.models import Simulation
-from .sandbox import execute
+from .sandbox import Busy, execute
 
 
 class SimulationRequest(Input):
@@ -153,6 +153,8 @@ def run(ctx, q):
     else:
         try:
             output = execute(dict(action=q.action, params=q.params, checkpoint=checkpoint))
+        except Busy as e:
+            reject("BUSY", str(e))
         except (OSError, ValueError, subprocess.SubprocessError):
             reject("SIMULATION_UNAVAILABLE", "模拟执行失败，原会话未改变")
         if output.get("error"):

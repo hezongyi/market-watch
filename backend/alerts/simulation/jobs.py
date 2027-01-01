@@ -1,0 +1,328 @@
+"""Short authorization transactions and a bounded on-demand validation queue."""
+
+import json
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from typing import Literal
+
+from fastapi import HTTPException, Response
+from fastapi import Query as Parameter
+from fastapi.encoders import jsonable_encoder
+from pydantic import Field, model_validator
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+
+from .. import build_info
+from ..capabilities.context import CapabilityError
+from ..capabilities.models import Input, Record
+from ..capabilities.registry import Capability
+from ..storage import Audit, now_ms, transaction
+from ..trading import models as m
+from ..trading import schemas as s
+from ..trading import service
+from ..trading.domain import digest, fail
+from .freeze import freeze
+from .sandbox import Busy, execute
+from .verdict import SCENARIOS, case, summarize
+
+POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="oms-validation")
+MOBILE = SimpleNamespace(agent_id="mobile-session")
+
+
+class Stamp(Input):
+    generation: int
+    sequence: int
+    captured_at: int
+
+
+class Request(Input):
+    account_id: s.Identifier
+    plan_id: s.Identifier | None = None
+    version: int | None = Field(None, gt=0)
+    draft_spec: s.PlanSpec | None = None
+    mode: Literal["check", "quick"] = "quick"
+    origin: Literal["start", "current"] = "start"
+    snapshot: Stamp | None = None
+    idempotency_key: str = Field(min_length=1, max_length=100)
+    source_run_id: s.Identifier | None = None
+
+    @model_validator(mode="after")
+    def scope(self):
+        if sum(bool(x) for x in (self.plan_id, self.draft_spec, self.source_run_id)) != 1 or bool(
+            self.plan_id
+        ) != bool(self.version):
+            raise ValueError("请选择一个计划版本、草稿或原报告")
+        if self.source_run_id and (self.mode == "check" or self.snapshot or self.origin != "start"):
+            raise ValueError("复现只接受原报告和对应模拟模式")
+        if self.snapshot and self.origin != "current":
+            raise ValueError("只有当前状态验证才能指定快照")
+        if self.origin == "current" and (not self.plan_id or not self.snapshot):
+            raise ValueError("从当前状态验证需要快照标识")
+        return self
+
+
+class Query(Input):
+    account_id: s.Identifier
+    run_id: s.Identifier
+    scenario: str | None = Field(None, max_length=12)
+    offset: int = Field(0, ge=0)
+
+
+class Listing(Input):
+    account_id: s.Identifier
+    plan_id: s.Identifier | None = None
+    offset: int = Field(0, ge=0)
+
+
+def authorize(db, ctx, account_id, cap):
+    if ctx is not MOBILE:
+        from ..mcp.adapter import reauthorize
+
+        reauthorize(db, ctx, cap)
+    return service.account_unlocked(db, account_id, ctx, allow_unknown=True)
+
+
+def summary(job):
+    expired = job.status in ("queued", "running") and job.updated_at < now_ms() - 180000
+    return dict(
+        run_id=job.id,
+        status="failed" if expired else job.status,
+        **({"error": "验证超时或服务中断，请重试"} if expired else {}),
+        plan_id=job.plan_id,
+        created_at=job.created_at,
+        mode=job.mode,
+        **{k: v for k, v in job.report.items() if k != "cases"},
+    )
+
+
+def public(job, query):
+    result = summary(job)
+    cases = job.report.get("cases", [])
+    result["cases"] = [{k: v for k, v in c.items() if k != "evidence"} for c in cases]
+    if query.scenario:
+        selected = next((c for c in cases if c["code"] == query.scenario), None)
+        if selected is None:
+            fail("NOT_FOUND", "场景不可用")
+        evidence = selected["evidence"]
+        result.update(
+            evidence=evidence[query.offset : query.offset + 20],
+            next_offset=query.offset + 20 if len(evidence) > query.offset + 20 else None,
+        )
+    return result
+
+
+def visible(job, account_id, ctx):
+    if not job or job.account_id != account_id or (not job.plan_id and job.owner != ctx.agent_id):
+        fail("NOT_FOUND", "报告不可用")
+    return job
+
+
+def read(ctx, q):
+    with transaction() as db:
+        authorize(db, ctx, q.account_id, GET)
+        return public(visible(db.get(m.Validation, q.run_id), q.account_id, ctx), q)
+
+
+def listing(ctx, q):
+    with transaction() as db:
+        authorize(db, ctx, q.account_id, LIST)
+        table = m.Validation
+        stmt = select(table).where(
+            table.account_id == q.account_id,
+            (table.owner == ctx.agent_id) | table.plan_id.is_not(None),
+        )
+        if q.plan_id:
+            stmt = stmt.where(table.plan_id == q.plan_id)
+        rows = db.scalars(
+            stmt.order_by(table.created_at.desc(), table.id.desc()).offset(q.offset).limit(21)
+        ).all()
+        return dict(
+            items=[summary(row) for row in rows[:20]],
+            next_offset=q.offset + 20 if len(rows) > 20 else None,
+        )
+
+
+def execute_job(ident):
+    with transaction() as db:
+        row = db.get(m.Validation, ident, with_for_update=True)
+        if not row or row.status != "queued":
+            return
+        row.status = "running"
+        row.updated_at = now_ms()
+        frozen = row.frozen
+    try:
+        if frozen["missing"]:
+            result = summarize(
+                [case(k, "unknown", "；".join(frozen["missing"])) for k in SCENARIOS]
+            )
+        else:
+            result = execute(dict(action="quick", frozen=frozen))
+        if "cases" not in result:
+            raise ValueError("Missing evidence")
+        state = "completed"
+    except Busy as e:
+        state, result = "failed", dict(error=str(e))
+    except subprocess.TimeoutExpired:
+        state, result = "failed", dict(error="执行超时，未完成验证")
+    except Exception:
+        state, result = "failed", dict(error="隔离执行失败，未完成验证")
+    with transaction() as db:
+        row = db.get(m.Validation, ident, with_for_update=True)
+        if row.status == "running":
+            row.report = {**row.report, **result}
+            row.status = state
+            row.updated_at = now_ms()
+
+
+def submit(ctx, q):
+    key = digest(q.model_dump(mode="json"))
+    table = m.Validation
+    stmt = select(table).where(
+        table.account_id == q.account_id,
+        table.owner == ctx.agent_id,
+        table.request_key == q.idempotency_key,
+    )
+    for attempt in range(2):
+        try:
+            with transaction() as db:
+                if db.get_bind().dialect.name == "postgresql":
+                    db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+                acct = authorize(db, ctx, q.account_id, SUBMIT)
+                if q.mode != "check" and (prior := db.scalar(stmt)):
+                    if prior.intent != key:
+                        fail("IDEMPOTENCY_CONFLICT", "原请求参数不同")
+                    return summary(prior)
+                if q.source_run_id:
+                    original = visible(db.get(table, q.source_run_id), q.account_id, ctx)
+                    if (
+                        not original.frozen
+                        or original.report.get("build") != build_info.read()
+                        or q.mode != original.mode
+                    ):
+                        fail("NOT_FOUND", "原输入或程序版本不可用")
+                    data = original.frozen
+                else:
+                    data = jsonable_encoder(freeze(db, acct, q))
+                if q.mode == "check":
+                    return data["check"]
+                if len(json.dumps(data)) > 2 * 1024**2:
+                    fail("LIMIT", "冻结输入超出容量")
+                now = now_ms()
+                db.execute(
+                    update(table)
+                    .where(table.status.in_(["queued", "running"]), table.updated_at < now - 180000)
+                    .values(status="failed", updated_at=now)
+                )
+                if db.scalar(
+                    select(table.id).where(
+                        table.account_id == acct.id, table.status.in_(["queued", "running"])
+                    )
+                ):
+                    fail("BUSY", "此账户已有验证在运行")
+                if db.scalar(
+                    select(table.id)
+                    .where(table.status.in_(["queued", "running"]))
+                    .offset(1)
+                    .limit(1)
+                ):
+                    fail("BUSY", "验证队列已满，请稍后重试")
+                report = {
+                    k: data[k] for k in ("check", "origin", "version", "digest", "at", "missing")
+                }
+                report.update(
+                    build=build_info.read(),
+                    scenario_version="R4",
+                    broker_version=1,
+                    assumptions=["模拟开市", "固定起始点差", "零通信延迟", "其他计划占用冻结"],
+                )
+                job = table(
+                    account_id=q.account_id,
+                    owner=ctx.agent_id,
+                    request_key=q.idempotency_key,
+                    intent=key,
+                    plan_id=data["plan_id"],
+                    mode=q.mode,
+                    status="queued",
+                    frozen=data,
+                    report=report,
+                )
+                db.add(job)
+                db.flush()
+                result = summary(job)
+                db.add(
+                    Audit(
+                        kind="oms_validation",
+                        details=dict(subject=ctx.agent_id, mode=q.mode, run=job.id),
+                    )
+                )
+            POOL.submit(execute_job, result["run_id"])
+            return result
+        except IntegrityError:
+            if attempt:
+                fail("BUSY", "验证任务冲突，请刷新")
+
+
+READ = frozenset({"trading:read", "trading:validate"})
+SUBMIT = Capability(
+    "trading_validate_plan",
+    "Check or validate an authorized plan in isolation.",
+    Request,
+    Record,
+    READ,
+    "write",
+    submit,
+)
+GET = Capability(
+    "trading_get_validation",
+    "Read a validation and paginated scenario evidence.",
+    Query,
+    Record,
+    READ,
+    "read",
+    read,
+)
+LIST = Capability(
+    "trading_list_validations",
+    "List authorized validation summaries.",
+    Listing,
+    Record,
+    READ,
+    "read",
+    listing,
+)
+
+
+def browser(fn, q):
+    try:
+        return fn(MOBILE, q)
+    except CapabilityError as e:
+        raise HTTPException(
+            {"FORBIDDEN": 403, "NOT_FOUND": 404}.get(e.code, 409), e.result()
+        ) from None
+
+
+def mount(routes):
+    @routes.post("/validations")
+    def validate(q: Request, response: Response):
+        response.status_code = 200 if q.mode == "check" else 202
+        return browser(submit, q)
+
+    @routes.get("/validations")
+    def validations(
+        account_id: s.Identifier,
+        plan_id: s.Identifier | None = None,
+        offset: int = Parameter(0, ge=0),
+    ):
+        return browser(listing, Listing(account_id=account_id, plan_id=plan_id, offset=offset))
+
+    @routes.get("/validations/{run_id}")
+    def validation(
+        run_id: s.Identifier,
+        account_id: s.Identifier,
+        scenario: str | None = Parameter(None, max_length=12),
+        offset: int = Parameter(0, ge=0),
+    ):
+        return browser(
+            read, Query(run_id=run_id, account_id=account_id, scenario=scenario, offset=offset)
+        )

@@ -1,3 +1,5 @@
+import PlanValidation from "./PlanValidation";
+import {Ellipsis} from "lucide-react";
 import { useTradingEnvironment } from "./environment";
 import {PlanDiagnostics} from "./WatchCard";
 import {PlanHelpButton} from "./PlanStatusHelp";
@@ -110,6 +112,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
   const [filtersOpen, setFiltersOpen] = useState(false), [filterOpening, setFilterOpening] = useState(0);
   const [refresh, setRefresh] = useState(0), [readAt, setReadAt] = useState(session.readAt);
   const [tab, setTab] = useState(target.get("tab")==="events"?"events":target.get("tab")==="plans"?"plans":"overview");
+  const [morePlans,showMorePlans]=useState(false);
   const [createMenu, setCreateMenu] = useState(false);
   const pendingCreate = useRef<"new" | "holding" | "template" | undefined>(undefined);
   const [planEditor, setPlanEditor] = useState<{ accountId: string; templateStart: boolean; preset?:ChartPreset; draft?: Plan }>();
@@ -571,6 +574,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
       </Button>
       <div className="mobile-header-actions">
         {tab==="plans" && <PlanHelpButton key={account?.id} account={account}/> }
+        {tab==="plans"&&account&&!virtual&&!archived&&<HeaderIconButton icon={Ellipsis} label="更多计划操作" aria-haspopup="dialog" aria-expanded={morePlans} onClick={()=>showMorePlans(true)}/> }
         {tab === "events" ? <>
           <HeaderIconButton icon={ListFilter} label="筛选历史记录" aria-haspopup="dialog" aria-expanded={filtersOpen}
             active={!!monthlySelection || historyFiltered(historyFilters)} onClick={openFilters} />
@@ -748,6 +752,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         done={plan => { if ((routeAccount ?? activeAccount.current) === account.id) {changed();openPlanHistory(plan.id); } }} />}
       {account && account.id === sheetAccountId.current && sheet?.kind === "order" && <TradingOrderSheet key={`${sheet.action}-${sheet.order?.ticket || "new"}`} account={account} online={canReadCurrent} executable={!disabled} manage={sheet.manage} order={sheet.order} action={sheet.action} changed={changed} stateChanged={(d, b) => { setDirty(d); setBusy(b); }} />}
     </MobileSheet>
+    {morePlans&&account&&!virtual&&<MobileSheet title="更多计划操作" className="trading-sheet" close={()=>showMorePlans(false)}><PlanValidation account={account}/></MobileSheet>}
     <MobileSheet className="trading-sheet create-plan-menu" title="新建交易计划"
       description={account ? accountMode(account)+" · "+(account.display_login ?? account.identity.login) : undefined}
       open={createMenu} close={() => setCreateMenu(false)} onClosed={() => {

@@ -1,3 +1,4 @@
+import PlanValidation from "./PlanValidation";
 import { useTradingEnvironment } from "./environment";
 import WatchReview, {type EntryQuote} from "./WatchReview";
 import {notificationStatus} from "./WatchCard";
@@ -996,6 +997,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       {watch&&touchMode&&<WatchReview symbol={symbol} side={side} frame={timeframe} sl={sl} tp={tp}
         guard={guard?.value} quote={reviewQuote} notice={notificationStatus(account)}/>}
       {estimate && <p>{estimate}</p>}
+      {watch&&touchMode&&<PlanValidation account={account} plan={plan} draft/>}
       <p className="more-description">{budget?"按批准预算与手数上限动态计算":"固定手数"} · 执行前核验风险{!touchMode&&!capture&&!onClose&&!(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)&&opening?.status!=="closed"?" · "+(opening?.reason??"仅挂单，越价需核对"):""}</p>
       {eligible&&<OpeningReview noRiskUnit={stopRule?.shift===0} context={opening} policy={(plan.spec.opening_policy_v3??plan.spec.opening_policy_v2)}
         stop={!!plan.spec.steps[0]?.intent.order_type?.endsWith("_stop")} choice={choice} estimates={openingEstimates}

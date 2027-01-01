@@ -88,17 +88,26 @@ def example(buy):
     )
 
 
-def seed(db, snap, first=START - 6 * HOUR):
-    rules = dict(aggregation_calendar="ny17", symbol="EURUSD")
+def seed(
+    db,
+    snap,
+    first=START - 6 * HOUR,
+    *,
+    symbol="EURUSD",
+    at=START,
+    composite="chart",
+    revision="rev",
+):
+    rules = dict(aggregation_calendar="ny17", symbol=symbol)
     scope = "workspace:default"
     for row in (
         st.Instrument(
-            id="lab", label="Demo", source="isolated", symbol="EURUSD", calendar="ny17", precision=5
+            id="lab", label="Demo", source="isolated", symbol=symbol, calendar="ny17", precision=5
         ),
         st.MarketDataset(
             id="feed",
             instrument_id="lab",
-            logical_symbol="EURUSD",
+            logical_symbol=symbol,
             identity={"source": "isolated"},
             volume_kind="ticks",
         ),
@@ -109,28 +118,28 @@ def seed(db, snap, first=START - 6 * HOUR):
             id="past",
             dataset_id="feed",
             start=first,
-            end=START,
-            cursor=START,
+            end=at,
+            cursor=at,
             status="published",
         ),
         st.MarketComposite(
-            id="chart",
+            id=composite,
             instrument_id="lab",
             dataset_id="feed",
             mapping_id="map",
             permission_scope=scope,
             rules=rules,
-            active_revision_id="rev",
+            active_revision_id=revision,
         ),
         st.CompositeRevision(
-            id="rev",
-            composite_id="chart",
+            id=revision,
+            composite_id=composite,
             history_version_id="past",
             mapping_id="map",
-            seam=START,
+            seam=at,
             rules=rules,
             request_id="initial",
-            activated_at=START,
+            activated_at=at,
         ),
         m.Account(
             id=ACCOUNT,
@@ -140,7 +149,7 @@ def seed(db, snap, first=START - 6 * HOUR):
             snapshot=dict(snap, gateway_workflow=14),
             generation=1,
             sequence=1,
-            observed_at=START,
+            observed_at=at,
         ),
     ):
         db.add(row)

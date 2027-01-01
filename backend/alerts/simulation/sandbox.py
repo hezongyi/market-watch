@@ -104,7 +104,30 @@ def restrict():
     raise RuntimeError("Networking available")
 
 
+class Busy(RuntimeError):
+    """All sandbox slots within the API container are in use."""
+
+
 def execute(request=None):
+    import fcntl
+
+    # Non-blocking advisory locks work across API workers sharing /tmp. A worker
+    # exit releases its descriptor automatically. Never unlink a live lock.
+    for n in range(2):
+        path = Path(tempfile.gettempdir()) / f"oms-{os.getuid()}-slot-{n}.lock"
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            return _execute(request)
+        finally:
+            os.close(fd)
+    raise Busy("模拟执行容量已满，请稍后重试")
+
+
+def _execute(request=None):
     # Installed API uses /app for the packaged adapter and backend source.
     root = Path(__file__).resolve().parents[3]
     if not (root / "adapters/mt4/agent/mock.py").is_file():
@@ -144,9 +167,18 @@ if __name__ == "__main__":
 
         from ..capabilities.context import CapabilityError
         from .interactive import handle
+        from .scenarios import quick
 
         try:
-            print(json.dumps(jsonable_encoder(handle(request))))
+            print(
+                json.dumps(
+                    jsonable_encoder(
+                        quick(request["frozen"])
+                        if request.get("action") == "quick"
+                        else handle(request)
+                    )
+                )
+            )
         except CapabilityError as e:
             print(json.dumps({"error": e.message}))
         except (ValidationError, ValueError, KeyError, ArithmeticError):

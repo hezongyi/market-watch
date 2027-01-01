@@ -222,6 +222,14 @@ const server = http.createServer(async (req, res) => {
  const url = new URL(req.url, 'http://localhost'); let raw = ''; for await (const c of req) raw += c;
  const json = (v, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
  if (url.pathname.startsWith('/api/')) requests.push({ path: url.pathname, query: {...Object.fromEntries(url.searchParams), account_ids:url.searchParams.getAll('account_ids')}, method: req.method, body: raw ? JSON.parse(raw) : undefined });
+ if(process.env.MOBILE_WATCH_R6 && url.pathname.startsWith('/api/trading/validations')){
+   const report={run_id:'isolated-test',version:1,plan_id:plan.id,origin:'current',created_at:Date.now(),
+     status:'completed',check:{symbol:'EURUSD',blockers:[],market_open:true},assumptions:['固定起始点差'],verdict:'passed',
+     cases:[{code:'Q04',title:'固定止损',outcome:'passed',reason:'已核对平仓'}]};
+   if(req.method==='POST')return json({...report,cases:undefined,status:'queued',verdict:undefined},202);
+   if(url.pathname.endsWith('/validations'))return json({items:[report]});
+   return json({...report,evidence:[{at:Date.now(),quote:{bid:'1.1000',ask:'1.1001'},state:'completed',orders:[],actions:[]}]});
+ }
  if(url.pathname==='/api/trading/requests/lookup'){
   const found=!!amendmentRequest && !process.env.MOBILE_AMENDMENT_CONFLICT;
   if(amendmentRequest)assert.deepEqual(JSON.parse(raw),JSON.parse(amendmentRequest));
@@ -857,6 +865,7 @@ const server = http.createServer(async (req, res) => {
  try {
   if(process.env.MOBILE_WATCH_R6){
    const at=Date.now();
+   account.generation=1;account.sequence=21;
    account.watch_v1=true;
    account.touch_entry_v1=true;
    account.entry_editor_v1=true;
@@ -937,6 +946,24 @@ const server = http.createServer(async (req, res) => {
    await page.screenshot({path:path.join(out,'watch-partial.png')});
    await dialog().getByRole('button',{name:'查看挂单',exact:true}).click();
    await expect(dialog().locator('.plan-broker-orders')).toBeVisible();
+   await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
+   await dialog().getByRole('button',{name:'验证计划',exact:true}).click();
+   await expect(page.locator('.oms-validation')).toContainText('模拟通过');
+   const validation=requests.find(r=>r.path==='/api/trading/validations'&&r.method==='POST');
+   assert.equal(validation.body.origin,'current');
+   assert.equal(validation.body.snapshot.sequence,21);
+   await page.screenshot({path:path.join(out,'watch-validation.png')});
+   await page.locator('.oms-validation').getByText('固定止损',{exact:false}).first().click();
+   await expect(page.locator('.oms-validation')).toContainText('completed');
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.getByRole('button',{name:'更多计划操作'}).click();
+   await dialog().getByRole('button',{name:'计划验证记录'}).click();
+   await page.locator('.oms-validation').getByText(/EURUSD/).first().click();
+   await expect(page.locator('.oms-validation')).toContainText('已核对平仓');
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
    await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
    await dialog().getByRole('button',{name:'调整计划',exact:true}).click();
    const edit=page.locator('.plan-amend');

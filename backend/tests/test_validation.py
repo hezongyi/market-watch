@@ -1,0 +1,187 @@
+from alerts.simulation.verdict import summarize
+
+
+def test_verdict_never_promotes_missing_or_skipped_cases():
+    statuses = ["passed", "not_triggered", "unknown", "failed"]
+    assert summarize([])["verdict"] == "empty"
+    for i, status in enumerate(statuses):
+        report = summarize(
+            [{"outcome": key} for key in statuses[: i + 1]]
+            + [{"outcome": "excluded", "reason": "No TP"}]
+        )
+        assert report["verdict"] == status
+        assert report["applicable"] == i + 1
+        assert report["excluded"] == 1
+
+
+def test_current_snapshot_restores_ticket_identity_and_nullable_expiry(monkeypatch):
+    from alerts.config import settings
+    from alerts.trading.schemas import PlanSpec
+
+    for key in (
+        "oms_watch_accounts",
+        "oms_touch_accounts",
+        "oms_trend_pending_accounts",
+        "oms_ticket_terms",
+    ):
+        monkeypatch.setattr(settings, key, getattr(settings, key))
+    monkeypatch.setattr(settings, "database_url", "sqlite://")
+    for held in (False, True):
+        from alerts.simulation.example import HOUR, START, example
+        from alerts.simulation.market import Tape, synthetic_snapshot
+
+        t = Tape(START - 6 * HOUR)
+        for at in range(t.at, START + 1, 60000):
+            t.advance(at)
+            t.quote("EURUSD", "1.10000", "1.10010")
+        snap = synthetic_snapshot(t)
+        account = {
+            k: snap[k]
+            for k in (
+                "balance",
+                "equity",
+                "free_margin",
+                "pending_gtc_v1",
+                "file_pending_gtc_v1",
+                "ticket_identity_v1",
+                "file_ticket_identity_v1",
+                "pending_fill_identity_v1",
+                "trading_allowed",
+                "broker_credit",
+                "closed_net",
+                "pending_expiry_v1",
+                "split_pending_expiry_v1",
+                "pending_expiry_receipt_v1",
+            )
+        }
+        data = dict(
+            at=START,
+            bars=t.closed("EURUSD", "H1", START),
+            contract=snap["instruments"][0],
+            terms={},
+            spec=example(True),
+            quote=t.quotes["EURUSD"],
+            source={"timeframe": "H1"},
+            account=account,
+        )
+        data["spec"]["steps"][0]["condition"]["signal"].update(
+            composite_id="synthetic-source", revision_id="v-other"
+        )
+        from decimal import Decimal
+
+        from alerts.simulation.freeze import freeze, stamp
+        from alerts.simulation.jobs import Request
+        from alerts.simulation.scenarios import exercise, m, scenario
+
+        with scenario(data) as r:
+            r.initialize()
+            if held:
+                r.move(Decimal("1.10200"), entry=True)
+            with r.factory.begin() as db:
+                acct = db.query(m.Account).one()
+                row = db.query(m.Plan).one()
+                q = Request(
+                    account_id=acct.id,
+                    plan_id=row.id,
+                    version=1,
+                    snapshot=stamp(acct),
+                    origin="current",
+                    idempotency_key="q",
+                )
+                command = db.query(m.Command).first()
+                command.request_id = "private-client-request"
+                command.result = {**command.result, "unexpected": "private-extension"}
+                sample = freeze(db, acct, q)
+                assert "private-" not in str(sample["current"])
+                db.add(m.Grant(agent_id="mobile-session", account_id=acct.id, write=False))
+            if held:
+                check_job(monkeypatch, r, q)
+
+        assert not sample["missing"]
+        assert PlanSpec.model_validate(sample["spec"]).expires_at is None
+        for code in ("Q04", "Q05", "Q06") if held else ("Q02", "Q04", "Q05", "Q06"):
+            with scenario(sample) as copied:
+                result = exercise(copied, code)
+                assert result["outcome"] == "passed", result
+                assert copied.trace[-1]["state"] == ("active" if code == "Q02" else "completed")
+
+
+def check_job(monkeypatch, r, q):
+    import pytest
+    from alerts.capabilities.context import CapabilityError
+    from alerts.simulation import jobs
+    from alerts.trading import models as m
+
+    queued = []
+    monkeypatch.setattr(jobs.POOL, "submit", lambda fn, key: queued.append((fn, key)))
+    ctx = jobs.MOBILE
+    assert (
+        jobs.submit(ctx, q.model_copy(update={"mode": "check"}))["stamp"] == q.snapshot.model_dump()
+    )
+    assert not queued
+    stale = q.model_copy(
+        update={"mode": "check", "snapshot": q.snapshot.model_copy(update={"sequence": -1})}
+    )
+    with pytest.raises(CapabilityError, match="当前快照"):
+        jobs.submit(ctx, stale)
+    added = jobs.submit(ctx, q)
+    assert added["status"] == "queued"
+    assert jobs.submit(ctx, q) == added
+    assert len(queued) == 1
+    fn, run_id = queued.pop()
+    fn(run_id)
+    query = jobs.Query(account_id=q.account_id, run_id=run_id)
+    report = jobs.read(ctx, query)
+    assert report["status"] == "completed", report
+    assert report["verdict"] == "passed", report
+    assert jobs.listing(ctx, jobs.Listing(account_id=q.account_id))["items"][0]["run_id"] == run_id
+    assert (
+        jobs.read(ctx, query.model_copy(update={"scenario": "Q04"}))["evidence"][-1]["state"]
+        == "completed"
+    )
+    with r.factory.begin() as db:
+        assert db.query(m.Plan).one().state == "active"
+        db.delete(db.get(m.Grant, (ctx.agent_id, q.account_id)))
+    with pytest.raises(CapabilityError):
+        jobs.read(ctx, query)
+
+
+def test_oracle_rounding_and_corrupt_splits():
+    from decimal import Decimal
+
+    from alerts.simulation.expectations import projection, split_matches
+
+    bars = [dict(start=n, end=n + 1, source_confirmed=True) for n in range(5)]
+    signal = dict(
+        points=[dict(start=0, price="1.10000"), dict(start=3, price="1.10001")], direction="above"
+    )
+    assert projection(signal, bars, Decimal("0.00001"))["price"] == "1.10002"
+    signal["direction"] = "below"
+    assert projection(signal, bars, Decimal("0.00001"))["price"] == "1.10001"
+    rule = dict(lot_min="0.01", lot_max="10", lot_step="0.01")
+    for lots, parts, sizes, ok in [
+        ("0.05", 3, [1, 2, 2], True),
+        ("0.02", 3, [1, 1], True),
+        ("0.05", 3, [1, 1, 3], False),
+        ("0.03", 3, [1, 1, 1, 1], False),
+        ("0.1", 10, [1] * 10, True),
+        ("0.1", 1, [10], True),
+    ]:
+        orders = [dict(ticket=str(i), lots=str(Decimal(n) / 100)) for i, n in enumerate(sizes)]
+        assert split_matches(orders, Decimal(lots), parts, rule) == ok
+
+
+def test_execution_slots_shared_and_released(monkeypatch):
+    import pytest
+    from alerts.simulation import sandbox
+
+    def nested(n):
+        if n == 1:
+            with pytest.raises(sandbox.Busy):
+                sandbox.execute(2)
+            return True
+        return sandbox.execute(n + 1)
+
+    monkeypatch.setattr(sandbox, "_execute", nested)
+    assert sandbox.execute(0)
+    assert sandbox.execute(0)

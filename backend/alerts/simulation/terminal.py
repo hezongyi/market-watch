@@ -21,6 +21,7 @@ class VirtualTerminal(MockTerminal):
         if self.snapshot()["identity"] != IDENTITY:
             super().close()
             raise ValueError("Invalid broker ledger")
+        self.fill_limit = None
         market.listeners.append(self.match)
 
     def stamp(self):
@@ -94,6 +95,8 @@ class VirtualTerminal(MockTerminal):
             kind = order["order_type"]
             buy = kind.startswith("buy")
             if order["status"] == "pending":
+                if self.fill_limit == 0:
+                    continue
                 price = ask if buy else bid
                 diff = (price - Decimal(order["open_price"])) * (1 if buy else -1)
                 if (diff if kind.endswith("_stop") else -diff) < 0:
@@ -104,6 +107,8 @@ class VirtualTerminal(MockTerminal):
                     order_type="buy" if buy else "sell",
                     open_price=str(price),
                 )
+                if self.fill_limit is not None:
+                    self.fill_limit -= 1
                 order.pop("gtc", None)
                 order.pop("expiration", None)
             exit_price = bid if buy else ask

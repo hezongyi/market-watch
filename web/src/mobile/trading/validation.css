@@ -1,0 +1,26 @@
+.oms-validation {
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.oms-validation small {
+  display: block;
+  font-size: 12px;
+  opacity: 0.76;
+}
+.oms-validation button:not([class]),
+.oms-validation details {
+  color: inherit;
+  background: none;
+  text-align: left;
+  font: inherit;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding: 9px 0;
+}
+.oms-validation p {
+  margin: 4px 0;
+}
