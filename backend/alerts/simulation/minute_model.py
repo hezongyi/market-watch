@@ -57,6 +57,22 @@ def transition(bar, orders, protections):
     return next(iter(hits))[1] if hits else None, None
 
 
+def assigned_steps(spec, pid):
+    positions = spec.get("positions") or {}
+    return [
+        step
+        for step in spec["steps"]
+        if not positions or (pid and positions.get(step["intent"].get("position_step")) == pid)
+    ]
+
+
+def terms(orders):
+    return {
+        order["ticket"]: tuple(order.get(k) for k in ("status", "lots", "open_price", "sl", "tp"))
+        for order in orders
+    }
+
+
 def rules(runtime):
     from ..trading import service, watch_scope, workflow
     from .example import ACCOUNT
@@ -80,13 +96,12 @@ def rules(runtime):
             for order in tickets:
                 ticket = order["ticket"]
                 pid = positions.get(ticket)
-                steps = spec["steps"]
-                if scope and pid and pid in scope.spec["positions"].values():
-                    steps = [
-                        s
-                        for s in scope.spec["steps"]
-                        if scope.spec["positions"].get(s["intent"].get("position_step")) == pid
-                    ]
+                effective = (
+                    scope.spec
+                    if scope and pid and pid in scope.spec["positions"].values()
+                    else spec
+                )
+                steps = assigned_steps(effective, pid)
                 protections[ticket] = [
                     (s["condition"]["kind"] == "at_or_above", Decimal(s["condition"]["threshold"]))
                     for s in steps
@@ -121,13 +136,26 @@ def advance(runtime, page):
             continue
         if not bar:
             return stop(t, "缺少已确认分钟柱，无法判断")
-        trigger, reason = transition(bar, runtime.terminal.snapshot()["orders"], protections)
+        before = runtime.terminal.snapshot()["orders"]
+        trigger, reason = transition(bar, before, protections)
         if reason:
             return stop(t, reason)
         reopening = tape.quotes["EURUSD"]["observed_at"] < t
-        if trigger is not None or reopening or waiting:
-            if trigger is None:
-                trigger = Decimal(bar["open"])
+        check_open = reopening or waiting
+        if check_open:
+            first = Decimal(bar["open"])
+            mark(tape, first)
+            runtime.terminal.match("EURUSD", first, first + SPREAD)
+            actions.extend(runtime.pump())
+            after = runtime.terminal.snapshot()["orders"]
+            protections, waiting = rules(runtime)
+            if trigger == first:
+                trigger = None
+            elif terms(before) != terms(after):
+                later, uncertain = transition(bar, after, protections)
+                if trigger is not None or later is not None or uncertain:
+                    return stop(t, "开盘复核改变挂单或保护，分钟内触发顺序无法判断")
+        if trigger is not None:
             mark(tape, trigger)
             runtime.terminal.match("EURUSD", trigger, trigger + SPREAD)
             actions.extend(runtime.pump())
@@ -136,7 +164,7 @@ def advance(runtime, page):
         )
         close = Decimal(bar["close"])
         mark(tape, close)
-        if trigger is not None or tape.at % 3600000 == 0 or tape.at == page["at"]:
+        if check_open or trigger is not None or tape.at % 3600000 == 0 or tape.at == page["at"]:
             runtime.terminal.match("EURUSD", close, close + SPREAD, value_only=True)
             actions.extend(runtime.pump())
             protections, waiting = rules(runtime)

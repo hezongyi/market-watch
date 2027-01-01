@@ -84,3 +84,54 @@ def test_ticket_scope_and_ask_exit():
     assert transition(row, [order], {}) == (Decimal("1.10290"), None)
     row["low"] = "1.09490"
     assert transition(row, [order], {})[1]
+
+
+def test_full_handoff_filters_each_position():
+    from alerts.simulation.minute_model import assigned_steps
+
+    step = dict(intent=dict(position_step="first"))
+    spec = dict(positions={"first": "A", "second": "B"}, steps=[step])
+    assert assigned_steps(spec, "A") == [step]
+    assert not assigned_steps(spec, "B")
+    assert not assigned_steps(spec, None)
+
+
+def test_reopen_rechecks_before_intraminute_touch(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from alerts.simulation import example as fixture
+    from alerts.simulation import minute_model
+    from alerts.simulation.market import Tape
+
+    tape = Tape(START)
+    tape.quotes["EURUSD"] = dict(observed_at=START - 48 * HOUR)
+    order = dict(
+        ticket="A",
+        order_type="buy_stop",
+        status="pending",
+        open_price="1.10200",
+        sl="1.09000",
+        tp="1.11000",
+    )
+    prices = []
+    terminal = SimpleNamespace(
+        snapshot=lambda: dict(orders=[order.copy()]),
+        match=lambda s, b, a, **kw: prices.append(str(b)),
+    )
+
+    def pump():
+        order["open_price"] = "1.10400"
+        return ["roll"]
+
+    runtime = SimpleNamespace(
+        tape=tape, terminal=terminal, pump=pump, factory=SimpleNamespace(begin=nullcontext)
+    )
+    monkeypatch.setattr(minute_model, "rules", lambda r: ({}, False))
+    monkeypatch.setattr(fixture, "heartbeat", lambda db: None)
+    monkeypatch.setattr(fixture, "sync", lambda db, terminal: None)
+    actions, blocked = minute_model.advance(
+        runtime, dict(at=START + 60000, bars=[bar(START, high="1.10300")])
+    )
+    assert actions == ["roll"] and blocked["at"] == START
+    assert set(prices) == {"1.10000"}
