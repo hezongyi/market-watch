@@ -509,7 +509,14 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const entryCard=account.watch_v1&&group==="watch"&&showEntry&&!plan.workflow?.position_conflict&&
     (pendingCard||(!review?.orders.length&&!plan.workflow?.watch_orders?.length&&plan.spec.entry_policy?.mode==="touch_v1"));
   const checkCard=account.watch_v1&&group==="attention"&&plan.approved_version&&!showHistory&&!unbound&&plan.workflow?.group==="processing";
+  const gapReview=gap && plan.workflow?.phase==="gap_review" && <>
+    <p>请核对 {displayTime(gap.since)} 起{gap.recovered_at && "至 "+displayTime(gap.recovered_at)} 的行情和交易记录，确认有无漏执行。核对不会补单或改变持仓。</p>
+    <Button variant="outline" onClick={openLogs}>查看交易日志</Button>
+    {actions?.phase==="gap_review" && gap.recovered_at && <Button disabled={draftDisabled||busy}
+      onClick={()=>changeControl("review_gap")}>已核对中断记录</Button>}
+  </>;
   const statusBody=<>
+        {gapReview}
         {tone === "unknown" ? <>
           <p role="alert">先在 MT4 核对当前订单和历史。确认前请勿重复提交。</p>
           {plan.supervision?.command_id || plan.commands.some(command => command.state === "unknown") ?
@@ -519,7 +526,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
         </> : expiredDraft ? <p>{displayTime(deadline)} 已过期。草稿未获批准，也未发送交易指令。</p> :
           archiveExpired && !plan.workflow?.outcome_code ? <p>{displayTime(plan.approved_spec?.expires_at)} 已到期。{plan.commands.some(c => c.payload.action === "open" && c.state === "rejected") && "券商拒绝了入场。"}无关联持仓、挂单或未决回执。</p> :
           plan.workflow?.quality && group!=="ended" && tone!=="review" ? <p>{next}</p> :
-          tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
+          gapReview ? null : tone === "review" || tone === "blocked" ? <p role="alert">{tone === "review" && reason ? reason : next}</p> :
           paused ? <p>暂停新增入场。已有持仓的管理规则继续有效。</p> :
           stopped ? <p>OMS 已停止动态管理。券商已有订单和止损止盈继续有效。</p> :
           (group === "watch" || presentation.key==="managed") && next ? <p className="plan-next"><span className="plan-sheet-muted">下一步</span>{" "}
@@ -603,21 +610,12 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     </MobileSheet>
     {statusHelp.overlays}
     {revisionNotice && !showHistory && <div className="plan-revision-note" role="status">{revisionNotice}</div>}
-    {gap && <section className="plan-detail-card" aria-label="中断记录">
-      <p>值守中断 · {reasons[gap.reason] || gap.reason}</p>
-      <p>{displayTime(gap.since)} 起{gap.recovered_at && "，" + displayTime(gap.recovered_at) + " 恢复核验"}</p>
-      {plan.workflow?.phase==="gap_review"
-        ? <p>请核对期间的行情和交易记录，确认有无漏执行。确认记录不会补单或改变持仓。</p>
-        : plan.workflow?.running && <p>{gap.recovered_at ? "连接已恢复，等待计划重新评估。" : "系统正在重试，恢复后会重新检查计划。"}</p>}
-      <Button variant="outline" onClick={openLogs}>查看交易日志</Button>
-      {actions?.phase==="gap_review" && gap.recovered_at && <Button disabled={draftDisabled||busy}
-        onClick={()=>changeControl("review_gap")}>已核对中断记录</Button>}
-    </section>}
     {closedCard?<section className="watch-pending">
       <div className="watch-heading"><b>● 核对结果</b>{statusLine}</div>
       <div className="watch-focus"><strong>已结束</strong><span>{presentation.detail}</span></div>
       <span>{cached||!online||!review?.complete?"当前快照待核实":"余仓 0 手 · 余单 0 票"}</span>
-    </section>:((overview&&!held) || showHistory) && statusLine}
+    </section>:((overview&&!held) || showHistory) && !checkCard && statusLine}
+    {overview && !checkCard && !showHistory && gapReview}
     {pendingCard&&!showEntry&&<div className="oms-overview">
       <PlanNextCard {...nextCard}/>
       <small className="watch-notice">外部通知 · {notificationStatus(account)}</small>

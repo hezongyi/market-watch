@@ -1148,6 +1148,7 @@ const server = http.createServer(async (req, res) => {
    return;
   }
   if(process.env.MOBILE_PLAN_GROUPS){
+   account.watch_v1=true;
    dual=true;
    const at=Date.now();
    const wf={group:'processing',positions:0,pending:0,in_flight:[],next:[],as_of:at,freshness:'fresh'};
@@ -1156,10 +1157,10 @@ const server = http.createServer(async (req, res) => {
    account.plans=[
      row('missed','expired','expired',{outcome_code:'unfilled'}),
      row('unverified','completed','completed'),
-     row('interrupted','active','gap_review',{watch_gap:{id:'gap',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
+     row('interrupted','active','gap_review',{controls_enabled:true,watch_gap:{id:'gap',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
      row('observing','active','observing',{group:'watching'}),
      row('blip','active','unstable',{group:'watching'}),
-     row('retry','active','recovering',{group:'watching'}),
+     row('retry','active','recovering',{group:'watching',watch_gap:{id:'retry',since:at-90000,recovered_at:at,reason:'BRIDGE_OFFLINE'}}),
      row('managed-pause','paused_entries','paused_managed',{group:'watching',managing:true,positions:1}),
      row('closed','completed','completed',{group:'ended',outcome_code:'closed',ended_at:at}),
      row('handed','transferred','transferred',{group:'ended',outcome_code:'transferred',ended_at:at})];
@@ -1171,6 +1172,15 @@ const server = http.createServer(async (req, res) => {
    await expect(trade.getByRole('heading',{name:/已结束/})).toContainText('2');
    await expect(trade.getByRole('heading',{name:/正在值守/})).toContainText('4');
    await expect(trade.locator('.plan-status').filter({hasText:'正在恢复'})).toHaveAttribute('data-tone','blocked');
+   await trade.locator('.trading-plan-row').filter({hasText:'中断待核对'}).click();
+   await expect(planPage.getByRole('button',{name:'查看交易日志'})).toBeVisible();
+   await expect(planPage.locator('.next-review').getByText('已核对中断记录')).toBeVisible();
+   await expect(planPage.locator('[aria-label="中断记录"]')).toHaveCount(0);
+   await page.evaluate(()=>window.dispatchEvent(new Event('mw-mobile-back',{cancelable:true})));
+   await trade.locator('.trading-plan-row').filter({hasText:'正在恢复'}).click();
+   await expect(planPage).toContainText('正在恢复');
+   await expect(planPage.locator('[aria-label="中断记录"]')).toHaveCount(0);
+   await expect(planPage.getByText('已核对中断记录')).toHaveCount(0);
    return;
   }
   if(process.env.MOBILE_PLAN_STATUS){
