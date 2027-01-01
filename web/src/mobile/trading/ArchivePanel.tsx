@@ -198,7 +198,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     <div className="archive-load-status" ref={sentinel} aria-live="polite" aria-busy={page.loading}>
       {page.loading ? <LoaderCircle className="archive-loading" aria-label="正在加载历史记录" /> : online && page.error
         ? <Button variant="ghost" disabled={!online} onClick={() => void load(failedCursor.current)}>加载失败，点此重试</Button>
-        : page.loaded && page.items.length > 0 && !page.next_cursor ? <small>已显示全部记录</small> : null}
+        : currentPage.loaded && page.items.length > 0 && !page.next_cursor ? <small>已显示全部记录</small> : null}
       {page.error && <span className="sr-only" role="alert">{page.error}</span>}
     </div>
     <MobileSheet title={selected?.kind === "cash" ? "资金流水详情" : "历史订单详情"} open={!!selected} close={() => select(undefined)}>

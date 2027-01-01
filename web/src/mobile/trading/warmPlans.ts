@@ -27,11 +27,22 @@ export function useWarmPlans(session: TradingSession, account: Account | undefin
     let stopped = false;
     async function warm(row: Account["plans"][number], a: Account) {
       const key = planKey(a.id, row.id);
+      let readingPlan = true;
       try {
         await store.preload(key, async () => {
           const plan = await readDetail(session, a.id, row.id);
-          if (plan.version >= row.version) store.put(key, plan, "active");
+          const existing = store.get<typeof row>(key);
+          if (
+            plan.version >= row.version &&
+            (!existing ||
+              plan.version > existing.version ||
+              (plan.version === existing.version &&
+                (plan.workflow?.as_of ?? 0) >= (existing.workflow?.as_of ?? 0)))
+          ) {
+            store.put(key, plan, "active");
+          }
         });
+        readingPlan = false;
         const plan = store.get<typeof row>(key);
         if (!plan || stopped || plan.version !== row.version) return;
         const model = planNext(a, plan, true, Date.now());
@@ -48,11 +59,11 @@ export function useWarmPlans(session: TradingSession, account: Account | undefin
           await latestBars(store, id, source, frame, !!model.held);
         });
       } catch (e) {
-        if ([401, 403, 404].includes((e as { status?: number }).status ?? 0)) {
+        if (readingPlan && [401, 403, 404].includes((e as { status?: number }).status ?? 0)) {
           store.remove(key);
           session.planDetails.delete(planCacheKey(a.id, row.id));
         }
-        if (!stopped) logTradingReadFailure("plan preload", e);
+        if (!stopped && (e as Error).name !== "AbortError") logTradingReadFailure("plan preload", e);
       }
     }
     const timer = setTimeout(async () => {

@@ -72,7 +72,7 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>{controller.abort();setLoading(false);};
   },[active,online,refresh,account.id,scope,cursor,retry]);
-  const result=(lastScope.current===scope?loadedResult:undefined)??(cached?{...cached,next_cursor:null}:undefined);
+  const result=(lastScope.current===scope?loadedResult:undefined)??cached;
   const next=loadedResult?.next_cursor;
   useEffect(()=>{
     const root=surface.current, target=sentinel.current;
@@ -116,7 +116,7 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
         </strong><ChevronRight size={16} aria-hidden="true"/>
       </button>
     </article>)}
-    {loading&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
+    {loading&&!result?.items.length&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
     {!!result?.items.length && result.next_cursor==null && <small className="history-end">已显示全部记录</small>}
     {next!=null && <div ref={sentinel} aria-hidden="true" style={{height:1}}/>}
   </section>;

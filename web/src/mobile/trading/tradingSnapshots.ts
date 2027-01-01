@@ -75,10 +75,11 @@ export class TradingSnapshotStore {
   put<T>(key: string, value: T, policy: Policy = "history") {
     if (!key || value === undefined || (this.profile && !profileActive(this.profile))) return;
     const size = policy === "live" ? 0 : JSON.stringify(value).length * 2;
-    if (size > limit / 2) return;
+    // Large results must remain visible even if unsuitable for persistence.
+    if (size > limit / 2) policy = "live";
     this.invalid.delete(key);
     this.restored.delete(key);
-    this.insert(key, { value, at: Date.now(), size, policy });
+    this.insert(key, { value, at: Date.now(), size: policy === "live" ? 0 : size, policy });
     if (policy !== "live") this.persist();
   }
   private persist() {
