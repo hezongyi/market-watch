@@ -185,7 +185,8 @@ export function planNext(account: Account, plan: Plan, cached: boolean, now: num
   const missing = rows.filter((o) => !(Number(o.sl) > 0));
   const atCost = !!held && positions.every((o) => +o.sl === +o.open_price);
   const attention = w?.group === "processing";
-  const groups = attention ? [] : actionGroups(plan, positions, live, now);
+  const waiting = ["QUOTE_STALE", "FX_QUOTE_STALE", "MARKET_CLOSED"].includes(w?.reason_code ?? "");
+  const groups = attention ? [] : actionGroups(plan, positions, live && !waiting, now);
   const target = w?.touch_update?.target?.price ?? plan.watch?.target?.price;
   const working = !!(
     plan.broker_review?.unresolved_commands?.length ||
@@ -240,12 +241,10 @@ export function planNext(account: Account, plan: Plan, cached: boolean, now: num
     if (plan.rules?.some((x) => x.quantity_issue || ["unknown", "interrupted", "unverified"].includes(x.state)))
       return { title: "核对管理规则", state: "待核对", lines: ["请查看规则和执行记录"] };
     if (held) {
-      if (w?.phase === "managed" && w.reason_code === "MARKET_CLOSED")
-        return { title: "等待开市", lines: ["开市后自动核验持仓和行情"] };
-      if (w && ["QUOTE_STALE", "FX_QUOTE_STALE"].includes(w.reason_code))
-        return { title: "等待行情", lines: ["报价更新后自动核验保护和平仓条件"] };
-      if (w?.interruption || ["recovering", "reconnecting", "unstable"].includes(w?.phase ?? ""))
+      if (!waiting && (w?.interruption || ["recovering", "reconnecting", "unstable"].includes(w?.phase ?? "")))
         return { title: "等待恢复值守", lines: ["按上次核实的持仓显示"] };
+      if (waiting && !groups.length)
+        return { title: managedAction(plan) || "等待核验管理条件", lines: ["收到有效报价后自动核验"] };
       if (groups.length === 1) {
         const a = groups[0];
         return {

@@ -177,3 +177,20 @@ assert.match(api.minuteWarning({minute_backlog:{used:30,limit:1440}}), /分钟�
 assert.match(api.minuteWarning({minute_backlog:{used:1440,limit:1440}}), /缓存已满/);
 assert.match(show({state:"active",spec:gtc,approved_spec:gtc,
   workflow:{...offline,reason_code:"ANALYSIS_INPUT_PENDING",touch_progress:{pending:"0.05"}}}).detail,/已挂单/);
+
+const verified = {group:"watching",phase:"managed",positions:1,managing:true,remaining:"0.08",
+  freshness:"fresh",watch_reliable:true,watch_orders:[{...order,open_price:"1.11000"}],next:[]};
+const marketView=(patch,phase="waiting",until=Date.now()+60000)=>api.planPresentation(
+  {...plan,state:"active",workflow:{...verified,...patch}},
+  {watch_health:{market:{states:{EURUSD:{phase,until}}}},snapshot:{quotes:{EURUSD:{observed_at:Date.now()-60000}}}});
+assert.equal(marketView({}).label,"已平保");
+assert.equal(marketView({}).market,"报价未更新");
+assert.equal(marketView({phase:"fixed_stop"},"closed").market,"休市中");
+assert.equal(marketView({},"closed",Date.now()-1).market,"报价未更新");
+assert.equal(marketView({watch_reliable:false}).label,"管理持仓");
+assert.equal(marketView({positions:2}).label,"管理持仓");
+assert.equal(marketView({next:[guard]}).label,"管理持仓");
+const waitingPosition=marketView({phase:"reconnecting",reason_code:"QUOTE_STALE",next:[guard]});
+assert.equal(waitingPosition.label,"管理持仓");
+assert.equal(waitingPosition.market,"等待行情");
+assert.equal(marketView({phase:"unknown",group:"processing"}).market,undefined);

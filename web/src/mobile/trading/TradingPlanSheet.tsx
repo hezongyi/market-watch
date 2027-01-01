@@ -283,7 +283,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     finally { setBusy(false); busyChanged?.(false); }
   }
   const { watch: w, broker_review: review } = plan;
-  const presentation = planPresentation(plan);
+  const presentation = planPresentation(plan, cached || !online ? undefined : account);
   // The trigger moves when the full overview replaces the summary. Keep its dialogs mounted.
   const statusHelp = useStatusExplanation({plan, replay, cached: cached || !online});
   const { tone, group } = presentation;
@@ -500,6 +500,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const actionFooter=editorDraft||renewal||unbound||pendingAmendment||waitingForApproval||(canActivate&&!filledEntry)||archiveAction||error||quoteNotice;
   const statusLine=<div className="oms-current-status">
     {statusHelp.trigger}
+    {presentation.market && <small>{presentation.market}</small>}
     {presentation.note && <small>{presentation.note}</small>}
     {presentation.key==="transferred" && plan.workflow?.transfer_targets?.map((id,i)=>
       <Button key={id} variant="plain" onClick={()=>openPlan(id)}>查看接收计划{(plan.workflow?.transfer_targets?.length??0)>1?" "+(i+1):""}</Button>)}
