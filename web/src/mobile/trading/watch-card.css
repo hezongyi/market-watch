@@ -1,5 +1,4 @@
 .watch-proof { display:flex; gap:6px; align-items:center; }
-.watch-issue { color:var(--warning); font-size:.9rem; overflow-wrap:anywhere; }
 [data-watch-row=true] .oms-ticket-block { gap:4px; }
 .watch-unit { margin-left:auto; font-size:.9rem; font-weight:450; color:var(--muted); }
 .watch-filters { margin-bottom:8px; display:flex; flex-wrap:wrap; gap:5px; }

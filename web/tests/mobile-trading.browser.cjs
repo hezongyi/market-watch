@@ -970,6 +970,19 @@ const server = http.createServer(async (req, res) => {
      await page.screenshot({path:path.join(out,pending?'watch-pending.png':'watch-held.png')});
    }
    assert.deepEqual(errors,[]);
+   const latestDiagnostic = () => page.evaluate(async () => {
+     const db = await new Promise(resolve => {
+       const req = indexedDB.open('mw-mobile');
+       req.onsuccess = () => resolve(req.result);
+     });
+     try {
+       const records = await new Promise(resolve => {
+         const req = db.transaction('records').objectStore('records').getAll();
+         req.onsuccess = () => resolve(req.result);
+       });
+       return records.flatMap(row => row.value).find(row => row?.action === '计划页状态')?.message;
+     } finally { db.close(); }
+   });
    for(const [phase,expected] of [['halted','券商限制待核对'],['waiting','等待报价'],['expected','行情异常'],['closed','市场休市']]){
      account.watch_health.market.states.EURUSD={phase};
      account.watch_health.worker=Date.now();
@@ -977,8 +990,8 @@ const server = http.createServer(async (req, res) => {
      await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
      await trade.getByRole('tab',{name:'计划',exact:true}).click();
      await expect(trade.locator('.trading-plan-row').first()).toBeVisible();
-     if(phase==='halted'||phase==='expected')await expect(trade.locator('.watch-issue').first()).toContainText(expected);
-     else await expect(trade.locator('.watch-issue')).toHaveCount(0);
+     await expect(trade.locator('.watch-issue,.trading-notice')).toHaveCount(0);
+     if(phase==='halted'||phase==='expected')await expect.poll(latestDiagnostic).toContain(expected);
    }
    assert.deepEqual(errors,[]);
    // A slow read must not replace management labels or duplicate a shared warning.
@@ -1000,20 +1013,28 @@ const server = http.createServer(async (req, res) => {
      await page.waitForTimeout(16000);
      await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
      await expect(trade.getByText(/快照更新延迟/)).toHaveCount(0);
-     await expect(trade.getByText(/快照更新延迟/)).toHaveCount(1,{timeout:12000});
+     await expect.poll(latestDiagnostic,{timeout:12000}).toContain('快照更新延迟');
+     await expect(trade.locator('.trading-notice')).toHaveCount(0);
      await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
      assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
      await expect(watchRow.locator('.watch-time,.plan-detail')).toHaveCount(0);
      account.observed_at=account.snapshot.captured_at=active.workflow.watch_verified_at=Date.now();
      account.snapshot.broker_online=false;
    } finally { release(); }
-   await expect(trade.getByText(/桥接离线/).first()).toBeVisible({timeout:15000});
+   await expect.poll(latestDiagnostic,{timeout:15000}).toContain('桥接离线');
+   await expect(trade.locator('.trading-notice')).toHaveCount(0);
    account.snapshot.broker_online=true;
    account.watch_health.worker=Date.now();
    active.workflow.watch_verified_at=Date.now();
    account.snapshot.quotes.EURUSD.observed_at=Date.now();
    account.watch_health.worker=Date.now();
-   await expect(trade.getByText(/桥接离线/)).toHaveCount(0,{timeout:15000});
+   await expect.poll(latestDiagnostic,{timeout:15000}).toBe('计划页异常已解除');
+   await context.setOffline(true);
+   await page.evaluate(()=>dispatchEvent(new Event('offline')));
+   await expect.poll(latestDiagnostic).toBe('手机离线');
+   await expect(trade.locator('.trading-notice')).toHaveCount(0);
+   await context.setOffline(false);
+   await page.evaluate(()=>dispatchEvent(new Event('online')));
    await expect(watchRow.locator('.plan-status')).toHaveText('固定止损');
    assert.equal(await watchRow.evaluate(e=>e.offsetHeight),height);
    assert.deepEqual(errors,[]);
