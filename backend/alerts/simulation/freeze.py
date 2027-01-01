@@ -274,7 +274,21 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         check_terminal(db, acct, revision, symbol)
         bars = managed_exit.candles_covering(db, signal, symbol, at, signal.points[0].start)
         managed_exit.trend_window(db, signal, bars, signal.points, at)
-    except (CapabilityError, ValueError):
+    except CapabilityError as exc:
+        # Only expose fixed public reasons. Provider failures can include private identifiers.
+        known = {
+            "等待最新收盘 K 线确认",
+            "趋势线区间缺少交易柱",
+            "趋势线区间有冲突或未确认的交易柱",
+            "等待确认行情准备完成",
+            "趋势线起点已不在确认行情中",
+            "画线锚点价格与确认行情不一致",
+            "画线锚点必须对应已确认 K 线",
+        }
+        reason = exc.message if exc.message in known else "锚点或已确认参考柱不可用"
+        missing.append(f"{symbol} {signal.timeframe} · {reason}")
+        return data
+    except ValueError:
         missing.append("锚点或已确认参考柱不可用")
         return data
     if not bars or len(bars) > 3000:
