@@ -26,7 +26,7 @@ from ..trading.domain import digest, fail
 from . import history, retention
 from .freeze import freeze
 from .sandbox import Busy, execute
-from .verdict import SCENARIOS, case, summarize
+from .verdict import QUICK, SCENARIOS
 
 POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="oms-validation")
 MOBILE = SimpleNamespace(agent_id="mobile-session")
@@ -191,6 +191,7 @@ def execute_job(ident, *, ctx):
         if not row or row.status != "queued":
             return
         try:
+            require_developer(ctx, row.mode)
             authorize(
                 db,
                 ctx,
@@ -212,16 +213,13 @@ def execute_job(ident, *, ctx):
         from .faults import FAULTS
         from .joint import DIRECTORY
 
-        directory = DIRECTORY if joint else SCENARIOS | FAULTS if fault else SCENARIOS
+        directory = DIRECTORY if joint else SCENARIOS | FAULTS if fault else QUICK
         if replay:
             directory = replay
         if frozen["missing"]:
-            result = summarize(
-                [
-                    dict(case(k, "unknown", "；".join(frozen["missing"])), title=title)
-                    for k, title in directory.items()
-                ]
-            )
+            from .verdict import missing_report
+
+            result = missing_report(directory, frozen)
         else:
             result = execute(
                 dict(
@@ -257,7 +255,20 @@ def execute_job(ident, *, ctx):
             row.updated_at = now_ms()
 
 
+def require_developer(ctx, mode):
+    if mode in ("account", "fault"):
+        from ..config import settings
+
+        if (
+            ctx is MOBILE
+            or not settings.oms_development_simulation
+            or ctx.agent_id not in settings.oms_simulation_agents
+        ):
+            fail("FORBIDDEN", "异常与联合演练仅限获授权的开发工具")
+
+
 def submit(ctx, q):
+    require_developer(ctx, q.mode)
     key = digest(q.model_dump(mode="json"))
     table = m.Validation
     stmt = select(table).where(
@@ -341,7 +352,7 @@ def submit(ctx, q):
                 )
                 report.update(
                     build=build_info.read(),
-                    scenario_version="R4",
+                    scenario_version="R5",
                     broker_version=1,
                     assumptions=[
                         "模拟开市",

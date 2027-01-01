@@ -33,7 +33,7 @@ def main():
         elif args.suite == "account":
             report = execute(dict(action="joint_fixture"))
             report.update(
-                suite="account", seed="five-plans-H1", scenario_version="R4", broker_version=1
+                suite="account", seed="five-plans-H1", scenario_version="R5", broker_version=1
             )
         else:
             report = execute(
@@ -42,7 +42,7 @@ def main():
             report.update(
                 suite=args.suite,
                 seed="EURUSD-H1-" + args.side,
-                scenario_version="R4",
+                scenario_version="R5",
                 broker_version=1,
             )
     except (Busy, OSError, ValueError, subprocess.SubprocessError):

@@ -19,7 +19,7 @@ from .expectations import projection, split_matches
 from .market import IDENTITY, Tape
 from .runtime import Runtime
 from .terminal import VirtualTerminal
-from .verdict import SCENARIOS, case, public_trace, summarize
+from .verdict import QUICK, SCENARIOS, case, public_trace, summarize
 
 
 class Scenario(Runtime):
@@ -33,9 +33,10 @@ class Scenario(Runtime):
         self.tick = Decimal(data["contract"]["tick_size"])
         self.sign = 1 if self.buy else -1
         self.trace = []
-        self.tape = Tape(data["at"])
+        self.tape = Tape(data.get("check", {}).get("simulated_open", data["at"]))
+        self.tape.breaks = data.get("breaks", [])
         for _ in range(4321):
-            if scheduled_open(
+            if not any(a <= self.tape.at < b for a, b in self.tape.breaks) and scheduled_open(
                 st.instant(self.tape.at), Calendar.NY17, gold=self.symbol == "XAUUSD"
             ):
                 break
@@ -110,6 +111,7 @@ class Scenario(Runtime):
                 composite=signal["composite_id"],
                 revision=signal["revision_id"],
                 at=self.tape.at,
+                closed_interval=self.data.get("closed_interval"),
             )
             if self.data.get("current"):
                 from .current import restore
@@ -218,7 +220,7 @@ class Scenario(Runtime):
         q = self.tape.quotes[self.symbol]
         while self.tape.at < end:
             self.tape.advance(min(end, (self.tape.at // 60000 + 1) * 60000))
-            if scheduled_open(
+            if not any(a <= self.tape.at < b for a, b in self.tape.breaks) and scheduled_open(
                 st.instant(self.tape.at), Calendar.NY17, gold=self.symbol == "XAUUSD"
             ):
                 self.tape.quote(self.symbol, q["bid"], q["ask"])
@@ -454,7 +456,7 @@ def run_cases(data, engine, *, fault=False):
 
     cases = []
     base = None
-    for code in SCENARIOS | FAULTS if fault else SCENARIOS:
+    for code in SCENARIOS | FAULTS if fault else QUICK:
         if data.get("missing"):
             cases.append(case(code, "unknown", "；".join(data["missing"])))
             continue
