@@ -12,7 +12,7 @@ def register(registry):
     from ..simulation.sessions import CAPABILITY
     registry.register(CAPABILITY)
     from ..simulation import jobs
-    for capability in (jobs.SUBMIT,jobs.GET,jobs.LIST):
+    for capability in (jobs.SUBMIT,jobs.REPLAY,jobs.GET,jobs.LIST):
         registry.register(capability)
     def list_accounts(ctx, q, db=None):
         if db is None:

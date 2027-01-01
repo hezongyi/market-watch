@@ -191,6 +191,7 @@ if __name__ == "__main__":
 
         from ..capabilities.context import CapabilityError
         from .example import validation_fixture
+        from .history import analyze
         from .interactive import handle
         from .joint import fixture, run_joint
         from .scenarios import quick
@@ -209,6 +210,8 @@ if __name__ == "__main__":
                         if request.get("action") == "quick"
                         else run_joint(request["frozen"])
                         if request.get("action") == "joint"
+                        else analyze(request["frozen"])
+                        if request.get("action") == "replay"
                         else handle(request)
                     )
                 )

@@ -23,7 +23,7 @@ from ..trading import models as m
 from ..trading import schemas as s
 from ..trading import service
 from ..trading.domain import digest, fail
-from . import retention
+from . import history, retention
 from .freeze import freeze
 from .sandbox import Busy, execute
 from .verdict import SCENARIOS, case, summarize
@@ -188,7 +188,12 @@ def execute_job(ident, *, ctx):
         if not row or row.status != "queued":
             return
         try:
-            authorize(db, ctx, row.account_id, SUBMIT)
+            authorize(
+                db,
+                ctx,
+                row.account_id,
+                REPLAY if row.mode in ("investigate", "historical") else SUBMIT,
+            )
         except CapabilityError:
             row.status = "failed"
             row.report = {**row.report, "error": "执行前账户授权已变化"}
@@ -196,6 +201,7 @@ def execute_job(ident, *, ctx):
             return
         row.status = "running"
         row.updated_at = now_ms()
+        replay = {"historical": history.HISTORY, "investigate": history.FACTS}.get(row.mode)
         joint = row.mode == "account"
         fault = row.mode == "fault"
         frozen = row.frozen
@@ -204,6 +210,8 @@ def execute_job(ident, *, ctx):
         from .joint import DIRECTORY
 
         directory = DIRECTORY if joint else SCENARIOS | FAULTS if fault else SCENARIOS
+        if replay:
+            directory = replay
         if frozen["missing"]:
             result = summarize(
                 [
@@ -212,7 +220,13 @@ def execute_job(ident, *, ctx):
                 ]
             )
         else:
-            result = execute(dict(action="joint" if joint else "quick", frozen=frozen, fault=fault))
+            result = execute(
+                dict(
+                    action="replay" if replay else "joint" if joint else "quick",
+                    frozen=frozen,
+                    fault=fault,
+                )
+            )
         if [c["code"] for c in result.get("cases", [])] != list(directory):
             raise ValueError("Missing evidence")
         state = "completed"
@@ -226,7 +240,12 @@ def execute_job(ident, *, ctx):
         row = db.get(m.Validation, ident, with_for_update=True)
         if row.status == "running":
             try:
-                authorize(db, ctx, row.account_id, SUBMIT)
+                authorize(
+                    db,
+                    ctx,
+                    row.account_id,
+                    REPLAY if row.mode in ("investigate", "historical") else SUBMIT,
+                )
             except CapabilityError:
                 row.frozen = {}
                 state, result = "failed", dict(error="执行期间账户授权已变化")
@@ -248,7 +267,9 @@ def submit(ctx, q):
             with transaction() as db:
                 if db.get_bind().dialect.name == "postgresql":
                     db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-                acct = authorize(db, ctx, q.account_id, SUBMIT)
+                acct = authorize(
+                    db, ctx, q.account_id, REPLAY if isinstance(q, history.Replay) else SUBMIT
+                )
                 if q.mode != "check" and (prior := db.scalar(stmt)):
                     if prior.intent != key:
                         fail("IDEMPOTENCY_CONFLICT", "原请求参数不同")
@@ -263,6 +284,8 @@ def submit(ctx, q):
                     ):
                         fail("NOT_FOUND", "原输入或程序版本不可用")
                     data = original.frozen
+                elif isinstance(q, history.Replay):
+                    data = jsonable_encoder(history.freeze_replay(db, acct, q))
                 elif q.mode == "account":
                     from .joint import capture_account
 
@@ -300,7 +323,16 @@ def submit(ctx, q):
                 report.update(
                     {
                         k: data[k]
-                        for k in ("candidate_version", "affected", "excluded_pending", "coverage")
+                        for k in (
+                            "candidate_version",
+                            "affected",
+                            "excluded_pending",
+                            "coverage",
+                            "until",
+                            "coverage_window",
+                            "versions",
+                            "assignments",
+                        )
                         if k in data
                     }
                 )
@@ -315,6 +347,12 @@ def submit(ctx, q):
                         "共享账户额度" if q.mode == "account" else "其他计划占用冻结",
                     ],
                 )
+                if isinstance(q, history.Replay):
+                    report["assumptions"] = (
+                        ["按原始事件观测时间复查，不补追"]
+                        if q.mode == "investigate"
+                        else ["指定版本推演，分钟柱不证明成交"]
+                    )
                 job = table(
                     account_id=q.account_id,
                     owner=ctx.agent_id,
@@ -352,6 +390,15 @@ SUBMIT = Capability(
     "write",
     submit,
 )
+REPLAY = Capability(
+    "trading_replay_plan",
+    "Review recorded events or historical price coverage.",
+    history.Replay,
+    Record,
+    READ,
+    "write",
+    submit,
+)
 GET = Capability(
     "trading_get_validation",
     "Read a validation and paginated scenario evidence.",
@@ -382,6 +429,10 @@ def browser(fn, q):
 
 
 def mount(routes):
+    @routes.post("/validations/replay", status_code=202)
+    def replay(q: history.Replay):
+        return browser(submit, q)
+
     @routes.post("/validations")
     def validate(q: Request, response: Response):
         response.status_code = 200 if q.mode == "check" else 202

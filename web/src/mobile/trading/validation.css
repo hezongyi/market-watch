@@ -52,3 +52,22 @@
   border-radius: 8px;
   padding: 5px;
 }
+.validation-range {
+  display: grid;
+  gap: 10px;
+}
+.validation-range label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.validation-range input {
+  min-width: 0;
+  max-width: 76%;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  padding: 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}

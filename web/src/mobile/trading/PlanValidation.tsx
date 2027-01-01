@@ -1,3 +1,8 @@
+import HistoryRange, {
+  historyLabel,
+  type HistoryMode,
+  type RangeInput,
+} from "./HistoryRange";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button";
 import MobileSheet from "../MobileSheet";
@@ -52,6 +57,17 @@ type Chart = {
   start: number;
 };
 type Frame = {
+  kind?: string;
+  version?: number;
+  occurred_at?: number;
+  action?: string;
+  status?: string;
+  code?: string;
+  price?: string;
+  fill?: string;
+  unordered?: boolean;
+  command?: number;
+  ticket?: number;
   bar?: PlanBar;
   target?: { price: string };
   bridge?: string;
@@ -83,7 +99,17 @@ type Frame = {
 };
 type Report = {
   run_id: string;
-  mode?: "quick" | "fault" | "account";
+  at?: number;
+  until?: number;
+  versions?: { version: number; approved_at: number }[];
+  coverage_window?: {
+    start: number;
+    end: number;
+    count?: number;
+    gaps?: number;
+    first_gap?: number[];
+  };
+  mode?: HistoryMode | "quick" | "fault" | "account";
   coverage?: {
     plan_id: string;
     version: number;
@@ -186,42 +212,45 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
   }
   function launch(
     original?: string,
-    mode: "quick" | "fault" | "account" = "quick",
+    mode: NonNullable<Report["mode"]> = "quick",
+    range?: RangeInput,
   ) {
     if (!original && !plan && mode !== "account") return;
     const source = original
       ? { source_run_id: original }
-      : mode === "account"
-        ? {
-            snapshot: {
-              generation: account.generation,
-              sequence: account.sequence,
-              captured_at: account.snapshot.captured_at,
-            },
-          }
-        : draft
-          ? { draft_spec: plan!.spec }
-          : {
-              plan_id: plan!.id,
-              version: current ? plan!.approved_version : plan!.version,
-              ...(candidate ? { candidate_version: plan!.version } : {}),
-              ...(current
-                ? {
-                    origin: "current",
-                    snapshot: {
-                      generation: account.generation,
-                      sequence: account.sequence,
-                      captured_at: account.snapshot.captured_at,
-                    },
-                  }
-                : {}),
-            };
+      : range
+        ? { plan_id: plan!.id, ...range }
+        : mode === "account"
+          ? {
+              snapshot: {
+                generation: account.generation,
+                sequence: account.sequence,
+                captured_at: account.snapshot.captured_at,
+              },
+            }
+          : draft
+            ? { draft_spec: plan!.spec }
+            : {
+                plan_id: plan!.id,
+                version: current ? plan!.approved_version : plan!.version,
+                ...(candidate ? { candidate_version: plan!.version } : {}),
+                ...(current
+                  ? {
+                      origin: "current",
+                      snapshot: {
+                        generation: account.generation,
+                        sequence: account.sequence,
+                        captured_at: account.snapshot.captured_at,
+                      },
+                    }
+                  : {}),
+              };
     show(true);
     pick("");
     seek(0);
     set(undefined);
     void request<Report>(
-      path,
+      historyLabel(mode) ? path + "/replay" : path,
       {
         ...source,
         mode,
@@ -289,6 +318,16 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
             : "验证计划"
           : "计划验证记录"}
       </Button>
+      {plan && !draft && !candidate && (
+        <Button
+          type="button"
+          variant="plain"
+          disabled={busy}
+          onClick={() => history()}
+        >
+          历史复查
+        </Button>
+      )}
       {open && (
         <MobileSheet
           className="trading-sheet"
@@ -310,6 +349,12 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
             {busy && <small role="status">正在读取…</small>}
             {!report && !busy && (
               <>
+                {plan && !draft && !candidate && (
+                  <HistoryRange
+                    version={plan.version}
+                    run={(mode, range) => launch(undefined, mode, range)}
+                  />
+                )}
                 {!plan && (
                   <Button
                     type="button"
@@ -326,7 +371,7 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     key={r.run_id}
                     onClick={() => read(r.run_id)}
                   >
-                    {r.check.symbol}{" "}
+                    {historyLabel(r.mode)} {r.check.symbol}{" "}
                     {r.check.direction?.startsWith("buy")
                       ? "做多"
                       : r.check.direction?.startsWith("sell")
@@ -335,11 +380,13 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                     {r.check.timeframe} · {title(r)}
                     <small>
                       {time(r.created_at)} ·{" "}
-                      {r.coverage
-                        ? r.coverage.length + " 份计划"
-                        : r.version
-                          ? "版本 " + r.version
-                          : "草稿"}
+                      {r.mode === "investigate"
+                        ? "原始事件"
+                        : r.coverage
+                          ? r.coverage.length + " 份计划"
+                          : r.version
+                            ? "版本 " + r.version
+                            : "草稿"}
                     </small>
                   </button>
                 ))}
@@ -360,44 +407,90 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                 <strong>
                   {report.check.symbol} · {title(report)}
                 </strong>
-                <small>
-                  {report.candidate_version && (
-                    <>
-                      假设调整 v{report.candidate_version} 获批 · 影响{" "}
-                      {report.affected} 票 · 不含 {report.excluded_pending} 余挂
-                      <br />
-                    </>
-                  )}
-                  {report.mode === "account"
-                    ? "账户联合演练"
-                    : report.mode === "fault"
-                      ? "异常演练"
-                      : "快速验证"}{" "}
-                  ·{" "}
-                  {report.coverage
-                    ? report.coverage.length + " 份计划"
-                    : report.version
-                      ? "版本 " + report.version
-                      : "草稿"}{" "}
-                  · {report.origin === "current" ? "从当前状态" : "从启动开始"}{" "}
-                  · {time(report.created_at)}
-                </small>
-                <p>
-                  验证时检查 ·{" "}
-                  {report.check.blockers
-                    .map((code) => issues[code] ?? code)
-                    .join("、") || "未发现阻断项"}
-                </p>
-                <small>
-                  报价{" "}
-                  {report.check.quote_at
-                    ? time(report.check.quote_at)
-                    : "待核实"}{" "}
-                  · 巡检{" "}
-                  {report.check.inspected_at
-                    ? time(report.check.inspected_at)
-                    : "待核实"}
-                </small>
+                {historyLabel(report.mode) ? (
+                  <>
+                    <strong>
+                      {historyLabel(report.mode)}{" "}
+                      {report.version ? "v" + report.version : ""}
+                    </strong>
+                    <small>
+                      {displayTime(report.at)} 至 {displayTime(report.until)}
+                    </small>
+                    {report.versions?.map((v) => (
+                      <small key={v.version}>
+                        v{v.version} 批准 · {displayTime(v.approved_at)}
+                      </small>
+                    ))}
+                    {report.coverage_window && (
+                      <small>
+                        原版可用范围 {displayTime(report.coverage_window.start)}{" "}
+                        至 {displayTime(report.coverage_window.end)}
+                        {report.coverage_window.count != null && (
+                          <>
+                            {" "}
+                            · {report.coverage_window.count} 根分钟柱 ·{" "}
+                            {report.coverage_window.gaps} 处不连续
+                          </>
+                        )}
+                        {report.coverage_window.first_gap && (
+                          <>
+                            {" "}
+                            · 首处{" "}
+                            {report.coverage_window.first_gap
+                              .map((t) => displayTime(t))
+                              .join(" 至 ")}
+                          </>
+                        )}
+                      </small>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {" "}
+                    <small>
+                      {report.candidate_version && (
+                        <>
+                          假设调整 v{report.candidate_version} 获批 · 影响{" "}
+                          {report.affected} 票 · 不含 {report.excluded_pending}{" "}
+                          余挂
+                          <br />
+                        </>
+                      )}
+                      {report.mode === "account"
+                        ? "账户联合演练"
+                        : report.mode === "fault"
+                          ? "异常演练"
+                          : "快速验证"}{" "}
+                      ·{" "}
+                      {report.coverage
+                        ? report.coverage.length + " 份计划"
+                        : report.version
+                          ? "版本 " + report.version
+                          : "草稿"}{" "}
+                      ·{" "}
+                      {report.origin === "current"
+                        ? "从当前状态"
+                        : "从启动开始"}{" "}
+                      · {time(report.created_at)}
+                    </small>
+                    <p>
+                      验证时检查 ·{" "}
+                      {report.check.blockers
+                        .map((code) => issues[code] ?? code)
+                        .join("、") || "未发现阻断项"}
+                    </p>
+                    <small>
+                      报价{" "}
+                      {report.check.quote_at
+                        ? time(report.check.quote_at)
+                        : "待核实"}{" "}
+                      · 巡检{" "}
+                      {report.check.inspected_at
+                        ? time(report.check.inspected_at)
+                        : "待核实"}
+                    </small>
+                  </>
+                )}
                 {report.coverage && (
                   <details>
                     <summary>覆盖清单</summary>
@@ -478,49 +571,78 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                       : "没有可核实的过程记录"}
                   </p>
                 )}
-                {report.evidence?.map((f, i) => (
-                  <details key={offset + i}>
-                    <summary>
-                      {time(f.at)} · {f.state}
-                    </summary>
-                    <small>
-                      {f.quotes ? (
-                        Object.entries(f.quotes).map(([k, v]) => (
-                          <span key={k}>
-                            {k} {v.bid} / {v.ask}
-                            <br />
-                          </span>
-                        ))
-                      ) : (
-                        <>
-                          Bid {f.quote.bid} · Ask {f.quote.ask}
-                        </>
-                      )}
-                      {f.risk && (
-                        <>
-                          合计风险 {f.risk} USD · 未决 {f.unresolved} 笔
-                        </>
-                      )}
-                    </small>
-                    {f.fault && <strong>{f.fault}</strong>}
-                    <small>{f.actions.map((a) => a.action).join(" · ")}</small>
-                    {f.receipts?.map((receipt, j) => (
-                      <small key={j}>
-                        #{receipt.ticket ?? "—"} · {receipt.action} ·{" "}
-                        {receipt.verified
-                          ? "回执已核实"
-                          : receipt.code || receipt.state}
+                {report.evidence?.map((f, i) =>
+                  historyLabel(report.mode) ? (
+                    <section key={offset + i}>
+                      <strong>
+                        {time(f.at)} · {f.kind}
+                      </strong>
+                      <small>
+                        {[
+                          f.version && "v" + f.version,
+                          f.command && "指令 " + f.command,
+                          f.action,
+                          f.ticket && "票 " + f.ticket,
+                          f.status,
+                          f.code,
+                          f.price,
+                          f.fill && "成交 " + f.fill,
+                          f.unordered && "同刻顺序未知",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </small>
-                    ))}
-                    {f.orders.map((o, j) => (
-                      <p key={j}>
-                        {o.symbol} #{o.ticket} · {o.status} · {o.lots} 手<br />
-                        {o.open_price} · SL {o.sl} · TP {o.tp || "—"}
-                        {o.close_price && " · 平 " + o.close_price}
-                      </p>
-                    ))}
-                  </details>
-                ))}
+                      {f.occurred_at && (
+                        <small>发生时间 {displayTime(f.occurred_at)}</small>
+                      )}
+                    </section>
+                  ) : (
+                    <details key={offset + i}>
+                      <summary>
+                        {time(f.at)} · {f.state}
+                      </summary>
+                      <small>
+                        {f.quotes ? (
+                          Object.entries(f.quotes).map(([k, v]) => (
+                            <span key={k}>
+                              {k} {v.bid} / {v.ask}
+                              <br />
+                            </span>
+                          ))
+                        ) : (
+                          <>
+                            Bid {f.quote.bid} · Ask {f.quote.ask}
+                          </>
+                        )}
+                        {f.risk && (
+                          <>
+                            合计风险 {f.risk} USD · 未决 {f.unresolved} 笔
+                          </>
+                        )}
+                      </small>
+                      {f.fault && <strong>{f.fault}</strong>}
+                      <small>
+                        {f.actions.map((a) => a.action).join(" · ")}
+                      </small>
+                      {f.receipts?.map((receipt, j) => (
+                        <small key={j}>
+                          #{receipt.ticket ?? "—"} · {receipt.action} ·{" "}
+                          {receipt.verified
+                            ? "回执已核实"
+                            : receipt.code || receipt.state}
+                        </small>
+                      ))}
+                      {f.orders.map((o, j) => (
+                        <p key={j}>
+                          {o.symbol} #{o.ticket} · {o.status} · {o.lots} 手
+                          <br />
+                          {o.open_price} · SL {o.sl} · TP {o.tp || "—"}
+                          {o.close_price && " · 平 " + o.close_price}
+                        </p>
+                      ))}
+                    </details>
+                  ),
+                )}
                 {offset > 0 && (
                   <Button
                     type="button"

@@ -618,6 +618,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       {ticketSummary}
     </section>}
     {account.watch_v1&&!showHistory&&!held&&!pendingCard&&<><WatchCard account={account} plan={plan} detail stale={!!cached||!online}/><small>{virtual?"模拟通知 · 不外发":"外部通知 · "+notificationStatus(account)}</small></>}
+    {showHistory&&<PlanValidation account={account} plan={plan}/>}
     {showHistory ?
       <section ref={historyPanel} aria-label="计划状态">{plan.state==="archived" && <small className="plan-sheet-muted">已归档</small>}<CompletedPlan key={accountId+":"+plan.id} accountId={accountId} planId={plan.id}
         status={(replay && historyLabel(replay)) || label}

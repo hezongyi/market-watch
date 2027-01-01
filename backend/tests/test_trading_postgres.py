@@ -1378,3 +1378,32 @@ def test_validation_slot_and_expiry_do_not_change_trading(pg):
         assert old.report["trace_expired"] and not old.frozen
         assert db.query(m.Validation).filter_by(status="queued").one().frozen
         assert not db.query(m.Command).count()
+
+
+def test_history_review_freezes_only_observed_events_and_never_dispatches(pg, monkeypatch):
+    from alerts.simulation import jobs
+    from alerts.simulation.history import Replay
+    from alerts.storage import now_ms
+
+    engine, factory = pg
+    account, query = seed(engine, factory)
+    monkeypatch.setattr(jobs, "transaction", factory.begin)
+    monkeypatch.setattr(jobs.POOL, "submit", lambda fn, ident: fn(ident))
+    end = now_ms()
+    with factory.begin() as db:
+        db.add(m.Grant(agent_id=jobs.MOBILE.agent_id, account_id=account))
+        for at, payload in ((end-40, ["invalid"]), (end-30, {"order": ["invalid"]}),
+                            (end-20, {"code": "INVALID_STOPS", "token": "private"}),
+                            (end, {"code": "FUTURE"})):
+            db.add(m.Event(account_id=account, plan_id=query.plan_id, observed_at=at,
+                           source_key=str(at), kind="example", payload=payload))
+    q = Replay(account_id=account, plan_id=query.plan_id, mode="investigate",
+               from_ms=end-60000, to_ms=end, idempotency_key="history")
+    run = jobs.submit(jobs.MOBILE, q)
+    assert jobs.submit(jobs.MOBILE, q)["run_id"] == run["run_id"]
+    report = jobs.read(jobs.MOBILE, jobs.Query(account_id=account, run_id=run["run_id"], scenario="H04"))
+    assert report["status"] == "completed" and report["verdict"] == "failed"
+    assert "private" not in str(report) and "FUTURE" not in str(report)
+    assert "模拟开市" not in report["assumptions"]
+    with factory.begin() as db:
+        assert not db.query(m.Command).count()
