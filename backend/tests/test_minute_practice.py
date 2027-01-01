@@ -135,3 +135,21 @@ def test_reopen_rechecks_before_intraminute_touch(monkeypatch):
     )
     assert actions == ["roll"] and blocked["at"] == START
     assert set(prices) == {"1.10000"}
+
+    # A opens across a gap while B rolls inside the same minute's range.
+    tape.quotes["EURUSD"] = dict(observed_at=START - 48 * HOUR)
+    order["open_price"] = "1.09900"
+    other = dict(order, ticket="B", open_price="1.10400")
+    terminal.snapshot = lambda: dict(orders=[order.copy(), other.copy()])
+
+    def opening():
+        order.update(status="position", order_type="buy", open_price="1.10010")
+        other.update(open_price="1.10200")
+        return ["roll B"]
+
+    runtime.pump = opening
+    actions, blocked = minute_model.advance(
+        runtime, dict(at=START + 60000, bars=[bar(START, high="1.10300")])
+    )
+    assert blocked["at"] == START and actions == ["roll B"]
+    assert other["status"] == "pending"
