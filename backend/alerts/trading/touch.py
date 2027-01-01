@@ -17,7 +17,7 @@ def enabled(acct):
 
 
 def require_gateway(acct):
-    if acct.snapshot.get("gateway_workflow") not in (12, 13):
+    if acct.snapshot.get("gateway_workflow") not in (12, 13, 14):
         fail("CLIENT_UPDATE_REQUIRED", "等待支持分票的交易网关")
 
 
@@ -383,10 +383,13 @@ def expand(db, plan, spec):
             and not row.evidence.get("transferred_to")
         ):
             aliases.append((ids[key], row.step_id, row.evidence["position_id"]))
-    if len(aliases) < 2:
+    if not aliases:
         return spec
     members = sorted(aliases)
     spec = spec.model_copy(deep=True)
+    from .watch_scope import project
+    if len(members) == 1:
+        return project(db, plan, spec, members)
     original = list(spec.steps)
     for step in original:
         if step.intent.position_step != root:
@@ -412,7 +415,7 @@ def expand(db, plan, spec):
             ):
                 child.after = "tg_" + digest([child.after, pid])[:32]
             spec.steps.append(child)
-    return spec
+    return project(db, plan, spec, members)
 
 
 def reserved(db, acct, exclude=None):

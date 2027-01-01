@@ -74,6 +74,50 @@ def touch_notice(db, acct, plans, specs, title, message, *, key, reason, at, sev
     return ident
 
 
+def protection_notices(db, acct, workflow, specs, at):
+    """Report only verified changes, once per newly reconciled set of tickets."""
+    from .domain import verified_stop
+
+    if (not (workflow.get("watch_grant") or workflow.get("watch_protection"))
+            or not workflow.get("watch_reliable") or workflow.get("in_flight")
+            or workflow.get("freshness") != "fresh"):
+        return
+    pid, version = workflow["plan_id"], workflow["approved_version"]
+    edits = db.scalars(select(m.Command).where(
+        m.Command.account_id == acct.id, m.Command.plan_id == pid, m.Command.version == version,
+        m.Command.state == "succeeded").order_by(m.Command.updated_at, m.Command.id))
+    changes = defaultdict(list)
+    for cmd in edits:
+        payload = cmd.payload
+        if payload.get("action") != "modify" or payload.get("price"):
+            continue
+        result = cmd.result or {}
+        order = result.get("order") or {}
+        if (not result.get("broker_verified") or order.get("status") != "position"
+                or not order.get("ticket") or order["ticket"] != payload.get("ticket")):
+            continue
+        if verified_stop(cmd) and Decimal(order["sl"]) == Decimal(order.get("open_price") or 0):
+            changes["break_even"].append((cmd.id, order["ticket"], order["sl"]))
+        elif payload.get("tp") is not None and Decimal(order.get("tp") or 0) == Decimal(payload["tp"]):
+            changes["take_profit"].append((cmd.id, order["ticket"], payload["tp"]))
+    for kind, items in changes.items():
+        # The immutable per-command marker prevents a later fill from re-announcing siblings.
+        keys = {ident: "watch-edit:" + digest([pid, version, ident]) for ident, _, _ in items}
+        known = set(db.scalars(select(m.Event.source_key).where(
+            m.Event.account_id == acct.id, m.Event.source_key.in_(keys.values()))))
+        new = [item for item in items if keys[item[0]] not in known]
+        if not new:
+            continue
+        title = "保本止损已核实" if kind == "break_even" else "止盈修改已核实"
+        text = "、".join(f"#{ticket} {level}" for _, ticket, level in new)
+        touch_notice(db, acct, [pid], specs, title, text, key=[pid, version, kind, new],
+                     reason=kind, at=at, severity="info")
+        for ident, ticket, _ in new:
+            event(db, acct, "protection_notified", dict(ticket=ticket, version=version),
+                  plan_id=pid, command_id=ident, key=keys[ident])
+        db.flush()
+
+
 def touch_fill_notices(db, acct, workflow, specs, at):
     """The broker snapshot is the boundary, not receipt ordering or chart touches."""
     progress = workflow["touch_progress"]
@@ -365,6 +409,8 @@ def scan(db, acct, at):
             observe(pid, f"{version}:unknown", "attention")
         if touch and not offline and not acct.snapshot.get("reconcile_next_snapshot"):
             touch_fill_notices(db, acct, w, specs, at)
+        if not offline and not acct.snapshot.get("reconcile_next_snapshot"):
+            protection_notices(db, acct, w, specs, at)
         gap = w["watch_gap"]
         if w["interruption"]:
             if (not gap or gap.get("recovered_at") or

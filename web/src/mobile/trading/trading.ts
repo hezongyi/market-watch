@@ -103,7 +103,7 @@ export type Workflow = { interruption?:string|null;in_flight_lots?:string;watch_
   next:{rule_id?:string;step_id?:string;lots?:string;fraction?:string;deadline?:number;module?:string;trigger_price?:string|null;reference?:string;sl_policy?:string;reason?:string;condition:NonNullable<Step["condition"]>;action:string;
     count:number;remaining?:string;close_remaining:boolean}[];
 };
-export type Plan = { entry_progress?:EntryProgress;
+export type Plan = { watch_protection?:boolean; watch_scope?:{version:number;spec:Spec}; entry_progress?:EntryProgress;
   workflow?:Workflow;
   allocation?:AllocationAmounts & { historical?:boolean;count:number; completed:number; reserved:number; conditions:number;
     members:(AllocationAmounts & {ticket:string;position_id:string;sl?:string|null;schedule:string[]})[] };

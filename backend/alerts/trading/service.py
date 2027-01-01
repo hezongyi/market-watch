@@ -102,6 +102,12 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
                   "broker_action_blocked": "计划的券商操作受阻，请核对持仓或挂单"}
         plan_row = db.get(m.Plan, plan_id) if plan_id else None
         revision = db.get(m.Revision, (plan_id, plan_row.approved_version)) if plan_row and plan_row.approved_version else None
+        from .watch_policy import is_protection_version
+        protection = bool(plan_row and is_protection_version(db, plan_row))
+        if protection and kind == "command_succeeded" and command_id:
+            command = db.get(m.Command, command_id)
+            if command and command.payload.get("action") == "modify" and not command.payload.get("price"):
+                return
         if revision and revision.spec.get("entry_policy") and kind in {"command_succeeded", "broker_entry_filled"}:
             from .entry_preparation import prepared
             grant = prepared(db, plan_row)
@@ -113,13 +119,13 @@ def event(db, acct, kind, payload, *, plan_id=None, command_id=None, key=None, o
                         (command.payload.get("action") == "modify" and command.payload.get("price")))):
                     return
                 if command and command.payload.get("action") == "modify":
-                    labels[kind] = "模拟持仓保本回执 · #" + str(command.payload.get("ticket"))
+                    return
         if kind == "command_succeeded" and revision and any(
                 s["condition"].get("capture") for s in revision.spec["steps"] if s.get("condition")):
             command = db.get(m.Command, command_id)
             if command and command.payload.get("order_type") != "sell":
                 return
-        if kind == "management_blocked" and revision and revision.spec.get("entry_policy") and plan_row.state == "active":
+        if kind == "management_blocked" and revision and (revision.spec.get("entry_policy") or protection) and plan_row.state == "active":
             labels[kind] = "模拟计划规则受阻，其他值守继续"
         if kind == "broker_action_blocked" and payload.get("action") == "withdraw_pending":
             labels[kind] = "已核实风险超限，正在撤销首仓挂单，请核对结果"
@@ -675,7 +681,7 @@ def plan_view(db, row, *, with_broker_review=True):
                                    if k in {"threshold","close","previous","prior_level","observed_minutes","code","reason"}}
                                   if e.kind == "market_close_checked" else {}),
                                **({k: e.payload[k] for k in ("code","message","deadline","existing_positions_unchanged")
-                                   if k in e.payload} if e.kind in {"management_blocked","plan_expired"} else {}),
+                                   if k in e.payload} if e.kind in {"management_blocked","plan_expired","workflow_issue","workflow_recovered"} else {}),
                                **({"entry_buffer": e.payload["evidence"]["entry_buffer"]}
                                   if e.kind == "market_close_checked" and
                                   (e.payload.get("evidence") or {}).get("entry_buffer") else {}),
@@ -694,9 +700,16 @@ def plan_view(db, row, *, with_broker_review=True):
                                ("entry_buffer", "stop_calculation", "step_id", "ticket", "control", "reason", "handoff_id", "from_plan", "to_plan", "position_id",
                                 "current_sl", "target_sl", "sl", "version", "protection_evidence") if k in e.payload}}}
                               for e in db.scalars(select(m.Event).where(m.Event.plan_id == row.id,
-                                  m.Event.account_id == row.account_id).order_by(m.Event.observed_at.desc(),
+                                  m.Event.account_id == row.account_id, m.Event.kind != "protection_notified").order_by(m.Event.observed_at.desc(),
                                   m.Event.id.desc()))]
         steps = approved.spec["steps"] if approved else []
+        expanded = None
+        if approved and approved.spec.get("entry_policy"):
+            from .watch_scope import current
+            if current(db, row):
+                from .touch import expand
+                expanded = expand(db, row, PlanSpec.model_validate(approved.spec))
+                steps = expanded.model_dump(mode="json", exclude_none=True)["steps"]
         submitted = {c.step_id for c in commands if c.version == row.approved_version}
         submitted.update(c.step_id for c in conditions if c.evidence.get("entry_skipped") or c.evidence.get("consumed"))
         filled = {c.step_id for c in commands if c.version == row.approved_version and c.state == "succeeded"
@@ -791,7 +804,7 @@ def plan_view(db, row, *, with_broker_review=True):
                     m.Position.account_id == row.account_id, m.Position.id.in_(ids),
                     m.Position.status == "closed"))) if ids - {p.id for p in owned} else set()
                 review["rules"] = rule_details(row, approved.spec, commands, conditions, owned,
-                    account_row.snapshot or {}, review["broker_review"], closed)
+                    account_row.snapshot or {}, review["broker_review"], closed, expanded=expanded)
         elif pending_entry:
             first, entry_cmd, evidence = pending_entry
             order = entry_cmd.result["order"]
@@ -882,6 +895,13 @@ def plan_view(db, row, *, with_broker_review=True):
     if approved:
         from .entry_preparation import prepared
         preparation = prepared(db, row)
+        from .watch_policy import is_protection_version
+        if is_protection_version(db, row) or (preparation and preparation.value.get("watch_v1")):
+            review["watch_protection"] = True
+            from .watch_scope import current
+            scope = current(db, row)
+            if scope:
+                review["watch_scope"] = {"version": scope.version, "spec": scope.spec}
         if preparation:
             review["entry_preparation"] = preparation.value
         from .supervision import view
@@ -1021,6 +1041,14 @@ def save_plan(db, acct, q):
         check_stop_account(acct,q.spec)
         bind_stops(db,acct,spec)
         identify(db, row, spec)
+        if previous and q.spec.positions:
+            from .watch_policy import is_protection_version
+            if is_protection_version(db, row):
+                # A TP is a desired broker value. Returning A → B → A must not
+                # reuse a consumed command from the first approval.
+                for item in spec["steps"]:
+                    if item["intent"].get("tp") is not None and item["intent"]["action"] == "modify":
+                        item["rule_id"] = uid()
     if q.spec.opening_policy_v2 is not None or q.spec.opening_policy_v3 is not None:
         fail("OPENING_POLICY", "开市授权必须由服务端生成")
     if q.opening_choice:

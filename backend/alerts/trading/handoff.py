@@ -97,6 +97,11 @@ def binding(db, acct, plan, spec, alias):
                          != (ref.plan_id, ref.version, ref.generation)))
             or (not ref and source.id != plan.id)):
         fail("MANAGEMENT_CONFLICT", "管理计划、版本或授权代次已变化")
+    if source.id != plan.id:
+        from .coordination import pending_risk
+        origin = db.get(m.Revision, (source.id, source.approved_version))
+        if origin and origin.spec.get("entry_policy") and pending_risk(db, acct, source):
+            fail("RECONCILIATION_REQUIRED", "来源计划仍有余挂或未决指令，暂不能转交")
     if source.state not in {"approved", "active", "paused_entries", "stopped", "expired", "direct"}:
         fail("PLAN_STOPPED", "来源计划尚不可转交")
     return verified_order(db, acct, pos), pos, grant
@@ -159,6 +164,12 @@ def inherited_ids(db, plan, spec):
 
 def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=False, carry=None):
     spec = PlanSpec.model_validate(db.get(m.Revision, (grant.plan_id, grant.version)).spec)
+    if spec.touch:
+        from .touch import expand
+        from .watch_scope import current
+        parent = db.get(m.Plan, grant.plan_id)
+        if parent.approved_version == grant.version and current(db, parent):
+            spec = expand(db, parent, spec)
     states = {s.step_id:s.evidence for s in db.scalars(select(m.ConditionState).where(
         m.ConditionState.plan_id == grant.plan_id, m.ConditionState.version == grant.version))}
     settled = set(db.scalars(select(m.Command.step_id).where(m.Command.plan_id == grant.plan_id,
@@ -263,7 +274,7 @@ def prior_rules(db, acct, pos, grant, selected=None, *, for_management_rules=Fal
             affected = {pid for pid in affected if db.get(m.Position,pid).status!="closed"}
             if pos.id in affected and not affected.issubset(selected):
                 fail("SHARED_DEPENDENCY", "整组规则涵盖其他持仓，请选择完整关联范围")
-        if step.after:
+        if step.after and step.after not in spec.positions:
             before = next(s for s in spec.steps if s.id == step.after)
             before_settled_entry = before.module == "entry" and bool(
                 states.get(before.id, {}).get("position_id"))
@@ -422,8 +433,15 @@ def review_batch(db, acct, plan, spec, at, result):
                 inherited[alias] = cap.timeframe
         check_stop_account(acct,spec,inherited=inherited)
         from .watch_policy import enabled as watch_enabled
+        from .watch_policy import protection_revision
+        watch_edit = watch_enabled(acct) and protection_revision(db, acct, plan, spec, orders, selected, at, result)
+        if result.get("excluded_pending") and not watch_edit:
+            fail("WATCH_POLICY", "有余挂时仅可调整当前持仓保本和止盈")
+        if watch_edit:
+            result["watch_protection"] = True
+            result["account_generation"] = acct.generation
         for step in spec.steps:
-            if watch_enabled(acct) and not (
+            if watch_enabled(acct) and not watch_edit and not (
                 step.condition.kind == "immediate" and step.intent.action in {"close", "modify", "cancel"}
             ):
                 alias = step.trigger or step.intent.position_step
@@ -516,6 +534,8 @@ def review_batch(db, acct, plan, spec, at, result):
                 fail("DUPLICATE_RULE", "同一持仓不可重复执行相同规则")
             seen.add((alias,key))
             old = previous[alias].get(key)
+            if watch_edit and broker_tp:
+                old = None
             detail = ({"label":"券商止盈", "tp":step.intent.tp, "current_tp":orders[alias]["tp"],
                        "lots":orders[alias]["lots"]} if broker_tp else revisions.level_details(anchors[alias], step))
             check = dict(step_id=step.id, rule_id=step.rule_id, module=step.module,
@@ -558,6 +578,14 @@ def review_batch(db, acct, plan, spec, at, result):
 def accept_batch(db, acct, plan, revision, check):
     from .service import event, plan_view
 
+    if check.get("watch_protection"):
+        from .workflow_actions import require_format
+        if acct.snapshot.get("gateway_workflow") != 14:
+            fail("CLIENT_UPDATE_REQUIRED", "等待支持逐票保护的交易网关")
+        require_format(db, 14)
+    if check.get("excluded_pending"):
+        from .watch_scope import approve
+        return approve(db, acct, plan, revision, check)
     if any(h.get("fill_guard") for h in check["holdings"].values()):
         from .workflow_actions import require_v2
         require_v2(db)
@@ -634,7 +662,11 @@ def accept_batch(db, acct, plan, revision, check):
                 source_plan.state = "transferred"
     revision.approved_at = at
     plan.approved_version = plan.version
-    advance_if_tracked(db, plan)
+    if check.get("watch_protection"):
+        from .workflow_actions import record
+        record(db, plan, watch_protection_version=plan.version)
+    else:
+        advance_if_tracked(db, plan)
     if plan.state != "paused_entries":
         plan.state = "active"
     if sources:
@@ -650,14 +682,19 @@ def release_review(db, acct, q):
     from .workflow_actions import withdrawn
 
     row = plan(db, acct, q.plan_id)
+    from .watch_scope import current
+    scope = current(db, row) if row.approved_version else None
     if (row.state not in {"active", "approved", "paused_entries", "stopped", "expired"}
-            or not row.approved_version or (row.version != row.approved_version and not withdrawn(db,row))):
+            or not row.approved_version or (row.version != row.approved_version and not withdrawn(db,row) and not (scope and scope.version == row.version))):
         fail("PLAN_NOT_AMENDABLE", "请先核对当前已批准版本")
     if (blockers(acct, now_ms()) or acct.snapshot.get("reconcile_next_snapshot")
             or db.scalar(select(m.Command.id).where(m.Command.account_id == acct.id, m.Command.state.in_(ACTIVE)))):
         fail("RECONCILIATION_REQUIRED", "请等待券商回执及完整快照")
     revision = db.get(m.Revision, (row.id, row.approved_version))
     spec = PlanSpec.model_validate(revision.spec)
+    if scope:
+        from .touch import expand
+        spec = expand(db, row, spec)
     if not (spec.external or spec.positions or spec.attached) and spec.schema_version != 2:
         fail("UNSUPPORTED_RULE", "旧入场计划请先转成交后管理")
     from .coordination import pending_risk

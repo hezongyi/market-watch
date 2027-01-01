@@ -19,3 +19,17 @@ assert.equal(watchTotals(rows.map((x,i)=>i===1?{...x,sl:"0"}:x),5).sl.missing,"0
 check(rows.map((x,i)=>({...x,status:"pending",open_price:i?"1.06250":"1.06270",sl:"1.06500",tp:"0"})),["1.06256","1.06500","—"]);
 assert.equal(watchTotals([...rows,rows[0]],5),undefined);
 console.log("R6 A14 arithmetic passed");
+const {watchAdjustment}=load("trading/watchAdjustment");
+const plan={watch_protection:true,id:"test",approved_version:1,
+  approved_spec:{title:"test",max_account_risk_usd:"20",steps:[{module:"entry",intent:{symbol:"EURUSD",rule_version:"v1",max_spread:"0.0003",max_deviation:"0.0002",max_loss_usd:"10"}}]},
+  broker_review:{complete:true,orders:rows},
+  managed_positions:rows.map(o=>({ticket:o.ticket,manager_plan_id:"test",manager_version:1,position_id:"p"+o.ticket}))};
+const all=watchAdjustment(plan,"1.06100","1.05800");
+assert.equal(all.steps.length,6);
+assert.ok(all.steps.every(s=>s.intent.action==="modify" && !s.intent.sl));
+assert.equal(all.steps[0].condition.kind,"at_or_below");
+const mixed={...plan,broker_review:{complete:true,orders:[rows[0],...rows.slice(1).map(o=>({...o,status:"pending"}))]},managed_positions:plan.managed_positions.slice(0,1)};
+assert.deepEqual(watchAdjustment(mixed,"","1.05800").positions,{p0:"p0"});
+assert.throws(()=>watchAdjustment({...mixed,managed_positions:plan.managed_positions},"","1.05800"));
+assert.throws(()=>watchAdjustment({...plan,approved_version:2},"1.06100",""));
+console.log("R6 watch protection scope passed");

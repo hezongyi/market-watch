@@ -495,6 +495,8 @@ def tick(db, acct):
         if capture and coordinated and state.get("protection_status") == "candidate" and not state.get("waiting_for"):
             ready.append((capture, {"stop": state["protection_sl"]}))
         waiting, observed = None, None
+        from .watch_policy import is_protection_version
+        watch_protection = bool((spec.positions or spec.touch) and is_protection_version(db, plan))
         rule_checks = {}
         for step in spec.steps:
             if any(chosen.id==step.id for chosen,_ in ready):
@@ -539,7 +541,7 @@ def tick(db, acct):
                 if not dependency and not (inherited and inherited.evidence.get("confirmed")):
                     if (prerequisite and prerequisite.state in {"rejected", "expired"} and
                             prerequisite.payload["action"] == "modify" and prerequisite.payload.get("tp") == "0"):
-                        if spec.touch and step.module == "exit":
+                        if (spec.touch and step.module == "exit") or watch_protection:
                             interrupt_touch_exit(db, acct, plan, step, "BROKER_TP_CLEAR_FAILED")
                             continue
                         plan.state = "stopped"
@@ -553,7 +555,7 @@ def tick(db, acct):
                         waiting = "RECONCILIATION_REQUIRED"
                         continue
                 except CapabilityError as error:
-                    if spec.touch and step.module == "exit":
+                    if (spec.touch and step.module == "exit") or watch_protection:
                         interrupt_touch_exit(db, acct, plan, step, error.code)
                         continue
                     plan.state = "stopped"
@@ -658,7 +660,7 @@ def tick(db, acct):
                     if step.id in rule_checks:
                         rule_checks[step.id]["waiting_reason"] = waiting
                     if waiting in {"EXIT_WINDOW_MISSED", "SOURCE_BINDING_CHANGED", "DRAWING_BINDING_CHANGED", "MANAGEMENT_CONFLICT"}:
-                        if spec.touch and step.module == "exit":
+                        if (spec.touch and step.module == "exit") or watch_protection:
                             interrupt_touch_exit(db, acct, plan, step, error.code)
                             continue
                         plan.state = "stopped"
@@ -690,7 +692,7 @@ def tick(db, acct):
                         waiting = error.code
                         continue
                     if error.code != "DEPENDENCY_PENDING":
-                        if spec.touch and step.module == "exit":
+                        if (spec.touch and step.module == "exit") or watch_protection:
                             interrupt_touch_exit(db, acct, plan, step, error.code)
                             continue
                         plan.state = "stopped"
@@ -708,7 +710,7 @@ def tick(db, acct):
                         continue
                     if error.code == "DEPENDENCY_PENDING":
                         continue
-                    if spec.touch and step.module == "exit":
+                    if (spec.touch and step.module == "exit") or watch_protection:
                         interrupt_touch_exit(db, acct, plan, step, error.code)
                         continue
                     plan.state = "stopped"
@@ -718,7 +720,7 @@ def tick(db, acct):
                 stale = (now_ms() >= current["execution_deadline"] if "execution_deadline" in current
                          else not 0 <= now_ms() - current["observed_at"] <= 15_000)
                 if stale:
-                    if spec.touch and step.module == "exit":
+                    if (spec.touch and step.module == "exit") or watch_protection:
                         interrupt_touch_exit(db, acct, plan, step, "exit_signal_stale")
                         continue
                     plan.state = "stopped"
@@ -806,7 +808,7 @@ def tick(db, acct):
                         continue
                     if error.code in {"DEPENDENCY_PENDING", "POSITION_CLOSED"}:
                         continue
-                    if spec.touch and step.module == "exit":
+                    if (spec.touch and step.module == "exit") or watch_protection:
                         interrupt_touch_exit(db, acct, plan, step, error.code)
                         continue
                     plan.state = "stopped"
@@ -958,7 +960,8 @@ def tick(db, acct):
 
                 skip_split_remainder(db, acct, plan, step, error.code)
                 continue
-            if (step.condition.managed_exit or step.condition.kind in {"at_or_above", "at_or_below"}) and error.code in {
+            if (step.condition.managed_exit or step.condition.kind in {"at_or_above", "at_or_below"}
+                    or (step.module == "protection" and is_protection_version(db, plan))) and error.code in {
                     "QUOTE_STALE", "SPREAD_LIMIT", "PROTECTION_DISTANCE", "ALREADY_PROTECTED"}:
                 if error.code == "SPREAD_LIMIT":
                     row = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
@@ -982,7 +985,8 @@ def tick(db, acct):
             if error.code in {"NOT_READY", "DEPENDENCY_PENDING", "ENTRIES_PAUSED", "POSITION_CLOSED", "EQUITY_PAUSED",
                                "EQUITY_LIMIT", "EQUITY_BASIS_PENDING", "ACCOUNT_RISK_UNKNOWN"}:
                 continue
-            if spec.touch and step.module == "exit" and step.intent.action == "close":
+            if ((spec.touch and step.module == "exit" and step.intent.action == "close")
+                    or (step.module == "protection" and is_protection_version(db, plan))):
                 interrupt_touch_exit(db, acct, plan, step, error.code)
                 continue
             if step.exit_window_seconds and step.intent.action == "close":

@@ -131,6 +131,8 @@ def test_preview_includes_each_minimum_fee(monkeypatch):
 def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, buy, be, tp):
     from types import SimpleNamespace
 
+    from alerts import runtime_health
+    from alerts.storage import Preference
     from alerts.trading import (
         entry_preparation,
         entry_signal,
@@ -139,6 +141,9 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         workflow_actions,
     )
 
+    with database.begin() as db:
+        heartbeat = db.get(Preference, runtime_health.key("trading_management"))
+        heartbeat.value = {**heartbeat.value, "watermark": {"workflow": 14}}
     for flag in ("oms_watch_accounts", "oms_trend_pending_accounts"):
         monkeypatch.setattr(settings, flag, frozenset({account_id}))
     monkeypatch.setattr(entry_signal, "bind", lambda *a, **kw: None)
@@ -198,16 +203,58 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         assert float(terms.get("tp") or 0) == float(first["intent"].get("tp") or 0)
     def verify_notice(reason):
         from alerts.storage import now_ms
-        from alerts.trading.workflow_issues import touch_fill_notices
+        from alerts.trading.workflow_issues import protection_notices, touch_fill_notices
         with database.begin() as db:
             acct = service.account(db, account_id)
             plan = workflow.read(db, acct)[0]
             for _ in range(2):
-                touch_fill_notices(db, acct, plan["workflow"], {plan["id"]: plan["approved_spec"]}, now_ms())
+                notify = protection_notices if reason in {"take_profit", "break_even"} else touch_fill_notices
+                notify(db, acct, plan["workflow"], {plan["id"]: plan["approved_spec"]}, now_ms())
             db.flush()
             assert sum(e.payload.get("reason") == reason for e in db.query(m.Event)) == 1
             assert service.watch_health(db, acct)["notifications"]
     verify_notice("touch_placed")
+    if frame == "H4" and not be and not tp:
+        from copy import deepcopy
+
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            row = db.get(m.Plan, request["plan_id"])
+            revised = deepcopy(body)
+            revised["steps"][0]["intent"]["tp"] = "1.10900" if buy else "1.09100"
+            candidate = service.save_plan(db, acct, schemas.SavePlan(
+                account_id=account_id, plan_id=row.id, expected_version=1,
+                idempotency_key="edit", spec=revised))
+            assert not workflow_actions.replacement(db, acct, row, schemas.PlanSpec.model_validate(revised))
+        line.update(price="1.10210" if buy else "1.09790", reference_end=3)
+        tick(database, account_id)
+        cmd, _ = roundtrip(database, account_id, broker)
+        assert cmd["payload"]["action"] == "modify" and not cmd["payload"].get("tp")
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            row = db.get(m.Plan, request["plan_id"])
+            workflow_actions.change(db, acct, schemas.WorkflowControl(
+                account_id=account_id, plan_id=row.id, version=2, approved_version=1,
+                control_seq=workflow_actions.control(db, row).sequence,
+                control="pause_risk", idempotency_key="pause"))
+        for i in range(3):
+            tick(database, account_id)
+            cmd, _ = roundtrip(database, account_id, broker)
+            assert cmd["payload"]["action"] == "cancel"
+            with database.begin() as db:
+                acct = service.account(db, account_id)
+                row = db.get(m.Plan, request["plan_id"])
+                assert workflow_actions.replacement(
+                    db, acct, row, schemas.PlanSpec.model_validate(revised)) == (i == 2)
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            row = db.get(m.Plan, request["plan_id"])
+            request.update(version=2, digest=candidate["digest"], idempotency_key="restart")
+            workflow_actions.start(db, acct, preview(), ctx)
+        tick(database, account_id)
+        cmd, _ = roundtrip(database, account_id, broker)
+        assert cmd["payload"]["tp"] == revised["steps"][0]["intent"]["tp"]
+        return
     fill(database, account_id, broker, 1)
     tick(database, account_id)
     verify_notice("touch_partial")
@@ -215,10 +262,127 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         wf = workflow.read(db, service.account(db, account_id))[0]["workflow"]
         assert sorted(o["status"] for o in wf["watch_orders"]) == ["pending", "pending", "position"]
         assert db.query(m.Command).count() == 3
+    if frame == "D1" and not be and tp:
+        from alerts.trading import bridge
+        from test_trading_handoff import prepare
+
+        from adapters.mt4.agent.journal import canonical
+
+        snap = broker.snapshot()
+        bid, ask = ("1.10300", "1.10310") if buy else ("1.09690", "1.09700")
+        snap["quotes"]["EURUSD"].update(bid=bid, ask=ask)
+        with broker.db:
+            broker.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(dict(snap, sequence=acct.sequence+1)))
+            pos = db.query(m.Position).one()
+            common = {key: first["intent"][key] for key in (
+                "symbol", "rule_version", "max_loss_usd", "max_spread", "max_deviation"
+            )}
+            target = "1.10900" if buy else "1.09100"
+            amended = dict(title="Only existing fill", schema_version=2, positions={"p0":pos.id},
+                           management_end="until_flat", expires_at=None, notify_ntfy=True,
+                           max_account_risk_usd=body["max_account_risk_usd"],
+                           steps=[dict(id="target_p0", module="protection", condition=dict(kind="immediate"),
+                                       intent=dict(**common, action="modify", position_step="p0", tp=target))])
+            approval = prepare(db, acct, amended, pid=request["plan_id"], version=1)
+            result = service.apply_plan(db, acct, approval)
+            assert result["approved_version"] == 1 and result["watch_scope"]["version"] == 2
+            assert not result["workflow"]["candidate_version"]
+        tick(database, account_id)
+        command, _ = roundtrip(database, account_id, broker)
+        verify_notice("take_profit")
+        assert command["payload"]["ticket"] == snap["orders"][1]["ticket"]
+        assert command["payload"]["action"] == "modify"
+        for i in (0, 2):
+            fill(database, account_id, broker, i)
+            tick(database, account_id)
+        assert [o["tp"] for o in broker.snapshot()["orders"]] == [
+            first["intent"]["tp"], target, first["intent"]["tp"]]
+        with database.begin() as db:
+            assert db.query(m.Command).count() == 4
+            assert db.query(m.Assignment).count() == 3
+            view = workflow.read(db, service.account(db, account_id))[0]["workflow"]
+            assert view["phase"] == "fixed_stop", view
+        return
     for index in (0, 2):
         fill(database, account_id, broker, index)
         tick(database, account_id)
     verify_notice("touch_filled")
+    if frame == "H1" and not be:
+        from alerts.trading import bridge
+
+        from adapters.mt4.agent.journal import canonical
+
+        snap = broker.snapshot()
+        bid, ask = ("1.10300", "1.10310") if buy else ("1.09690", "1.09700")
+        snap["quotes"]["EURUSD"].update(bid=bid, ask=ask)
+        with broker.db:
+            broker.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(dict(snap, sequence=acct.sequence+1)))
+        from test_trading_handoff import prepare
+
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            plan = db.get(m.Plan, request["plan_id"])
+            positions = {f"p{i}": p.id for i, p in enumerate(db.query(m.Position))}
+            assert len(positions) == 3
+            steps = []
+            for alias in positions:
+                common = {key: first["intent"][key] for key in (
+                    "symbol", "rule_version", "max_loss_usd", "max_spread", "max_deviation"
+                )}
+                common.update(action="modify", position_step=alias)
+                steps.append(dict(id="guard_"+alias, module="protection",
+                    condition=dict(kind="at_or_above" if buy else "at_or_below",
+                                   source="mt4_exit_v1", threshold="1.10400" if buy else "1.09600"),
+                    intent=dict(**common, sl_policy="entry_break_even_v1")))
+                steps.append(dict(id="target_"+alias, module="protection",
+                    condition=dict(kind="immediate"),
+                    intent=dict(**common, tp="1.10900" if buy else "1.09100")))
+            amended = dict(title="Protect fills", schema_version=2, positions=positions,
+                           management_end="until_flat", expires_at=None, notify_ntfy=True,
+                           max_account_risk_usd=body["max_account_risk_usd"], steps=steps)
+            approval = prepare(db, acct, amended, pid=plan.id, version=1)
+            assert plan.approved_version == 1
+            acct.generation += 1
+            with pytest.raises(CapabilityError, match="重新预览"):
+                service.apply_plan(db, acct, approval)
+            acct.generation -= 1
+            assert service.apply_plan(db, acct, approval)["watch_protection"]
+            assert plan.approved_version == 2
+            with pytest.raises(CapabilityError):
+                service.apply_plan(db, acct, approval)
+            from alerts.trading import management
+            quote = acct.snapshot["quotes"]["EURUSD"]
+            quote["ask"] = "1.10400" if buy else "1.09800"
+            management.tick(db, acct)
+            assert plan.state == "active"
+            quote["ask"] = ask
+        for _ in range(3):
+            tick(database, account_id)
+            cmd, _ = roundtrip(database, account_id, broker)
+            assert cmd["payload"]["action"] == "modify"
+        assert all(o["tp"] == steps[1]["intent"]["tp"] for o in broker.snapshot()["orders"])
+        if not tp:
+            for version, price in enumerate(
+                ("1.11000", "1.10900") if buy else ("1.09000", "1.09100"), start=2
+            ):
+                for step in steps[1::2]:
+                    step["intent"]["tp"] = price
+                with database.begin() as db:
+                    acct = service.account(db, account_id)
+                    approval = prepare(db, acct, amended, pid=request["plan_id"], version=version)
+                    service.apply_plan(db, acct, approval)
+                for _ in range(3):
+                    tick(database, account_id)
+                    cmd, _ = roundtrip(database, account_id, broker)
+                    assert cmd["payload"]["action"] == "modify"
+                assert all(o["tp"] == price and o["sl"] == first["intent"]["sl"]
+                           for o in broker.snapshot()["orders"])
     if be:
         from alerts.storage import now_ms
         from alerts.trading import bridge
@@ -243,6 +407,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
                    for o in broker.snapshot()["orders"])
         with database.begin() as db:
             assert db.query(m.Command).count() == 6
+        verify_notice("break_even")
 
 
 def test_partial_ticket_is_not_full_fill(monkeypatch):

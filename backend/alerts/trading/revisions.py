@@ -445,7 +445,7 @@ def apply(db, acct, plan, q):
     if (plan.version != q.version or (plan.approved_version or 0) != q.approved_version
             or revision.digest != q.digest or revision.spec.get("schema_version") != 2):
         fail("VERSION_CONFLICT", "计划版本已变更，请重新审阅")
-    if plan.approved_version == plan.version:
+    if revision.approved_at or plan.approved_version == plan.version:
         fail("PLAN_NOT_AMENDABLE", "当前版本已经生效，请保存新草稿后再应用")
     from .entry_preparation import require_single_entry
     require_single_entry(PlanSpec.model_validate(revision.spec))
@@ -638,7 +638,7 @@ def level_details(anchor, step):
     return {"side": "Bid" if buy else "Ask", "comparison": "≥" if above else "≤", "level": format(target, "f")}
 
 
-def rule_details(plan, spec, commands, conditions, owned, snapshot, review, closed=frozenset()):
+def rule_details(plan, spec, commands, conditions, owned, snapshot, review, closed=frozenset(), *, expanded=None):
     from .domain import FRESH_MS
     from .exits import fractional_lots
     from .managed_exit import supported
@@ -650,7 +650,7 @@ def rule_details(plan, spec, commands, conditions, owned, snapshot, review, clos
     positions = {p.id:p for p in owned}
     orders = {o["ticket"]:o for o in review["orders"]}
     rows = []
-    for step in PlanSpec.model_validate(spec).steps:
+    for step in (expanded or PlanSpec.model_validate(spec)).steps:
         if step.module not in {"exit", "protection","add"} or not supported(step):
             continue
         alias = step.trigger or step.intent.position_step

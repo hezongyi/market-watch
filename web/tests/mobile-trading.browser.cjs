@@ -872,7 +872,11 @@ const server = http.createServer(async (req, res) => {
    const wf={group:'watching',positions:3,pending:1,in_flight:[],next:[],as_of:at,phase:'managed',
      running:true,managing:true,remaining:'0.10',freshness:'fresh',watch_verified_at:at,watch_reliable:true,
      watch_orders:[...orders,{...orders[0],ticket:'4',status:'pending',order_type:'sell_stop',open_price:'1.06270'}]};
-   const active={...plan,approved_spec:spec,approved_version:1,state:'active',workflow:wf};
+   const signed={...spec,schema_version:2,entry_policy:{mode:'touch_v1',parts:4},
+     expires_at:null,management_end:'until_flat',steps:[{id:'entry',module:'entry',intent:{...intent,order_type:'sell_stop'}}]};
+   const active={...plan,spec:signed,approved_spec:signed,approved_version:1,state:'active',workflow:wf,
+     broker_review:{...review,orders:wf.watch_orders,quantity_difference:{}},watch_protection:true,
+     managed_positions:orders.map(o=>({position_id:'p'+o.ticket,ticket:o.ticket,manager_plan_id:plan.id,manager_version:1}))};
    account.plans=[active,{...active,id:'missing',workflow:{...wf,group:'processing',phase:'reconcile',
      position_conflict:true,watch_orders:[{...orders[0],sl:'0'}]}}];
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
@@ -910,6 +914,19 @@ const server = http.createServer(async (req, res) => {
    await expect(form.locator('#plan-deviation')).toBeVisible();
    await expect(form.locator('.entry-modes')).toHaveCount(0);
    await page.screenshot({path:path.join(out,'watch-create.png')});
+   assert.deepEqual(errors,[]);
+   await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
+   await trade.getByRole('tab',{name:'计划',exact:true}).click();
+   await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();
+   await dialog().getByRole('button',{name:'计划管理',exact:true}).click();
+   await dialog().getByRole('button',{name:'调整计划',exact:true}).click();
+   const edit=page.locator('.plan-amend');
+   await expect(edit).toContainText('不含余挂 #4');
+   await edit.getByLabel('保本触发价').fill('1.06100');
+   await edit.getByLabel('固定止盈价').fill('1.05800');
+   await expect(edit).not.toContainText('多少 R');
+   await expect(edit).not.toContainText('管理几小时');
+   await page.screenshot({path:path.join(out,'watch-adjust.png')});
    assert.deepEqual(errors,[]);
    console.log('R6 watch route passed');
    return;

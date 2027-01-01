@@ -290,6 +290,8 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
   const marketDraft = isMarketEntryDraft(plan);
   const deferredDraft = isDeferredEntryDraft(plan);
   const progress=plan.entry_progress??plan.workflow?.touch_progress;
+  const watchEntry=!!(plan.watch_protection && plan.spec.entry_policy && !progress?.triggered &&
+    !review?.orders.some(o=>o.status==="position"));
   const needsTouch=account.touch_entry_v1===true && !plan.approved_version && plan.spec.steps[0]?.intent.action==="open" && !plan.spec.entry_policy;
   const blockedPolicy=needsTouch || (plan.spec.entry_policy?.mode==="touch_v1"&&!account.touch_entry_v1);
   const deferredStart = !!plan.entry_preparation && !plan.commands.some(c =>
@@ -512,7 +514,8 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       <div className="plan-management-groups">
         <section>
           <ManagementRow icon={Layers} title="管理持仓" disabled={busy} onClick={() => navigate("positions")}/>
-          <ManagementRow icon={Pencil} title="调整计划" disabled={disabled || busy} onClick={() => editorDraft || (actions && !actions.positions && plan.entry_preparation && restoreEntry(plan) && !terminal) ? editDraft(plan) : navigate("edit")}/>
+          <ManagementRow icon={Pencil} title="调整计划" hint={watchEntry && Number(progress?.pending)>0 ?
+            "可先编辑。重新批准前须暂停新增并核实全部撤单，原票仍可能成交" : undefined} disabled={disabled || busy} onClick={() => watchEntry || editorDraft || (actions && !actions.positions && plan.entry_preparation && restoreEntry(plan) && !terminal) ? editDraft(plan) : navigate("edit")}/>
           {canTransfer && !stopped && positions.length > 0 &&
             <ManagementRow icon={ArrowRightLeft} title="转交管理" disabled={disabled || busy} onClick={() => manage!("transfer")}/>}
         </section>
@@ -541,7 +544,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
             </>}
           </section>}
           {(canPause || canResume || canStop) && <section>
-            {canPause && <ManagementRow icon={Pause} title={actions?"暂停新增风险":"暂停新增入场"} hint="保留保护与平仓" disabled={(actions?draftDisabled:disabled) || busy}
+            {canPause && <ManagementRow icon={Pause} title={actions?"暂停新增风险":"暂停新增入场"} hint={watchEntry?"将逐票撤销首仓挂单。已成交持仓继续管理":"保留保护与平仓"} disabled={(actions?draftDisabled:disabled) || busy}
               onClick={() => actions ? changeControl("pause_risk") : void act("pause", key => trading.control(accountId, plan, "pause_entries", key))}/>}
             {canResume && <ManagementRow icon={Play} title={stopped ? "恢复动态管理" : "恢复新增入场"}
               disabled={activationBlocked || (deferredStart ? draftDisabled : disabled) || busy}
@@ -591,6 +594,9 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
     <section className="oms-overview" aria-label="计划状态">{statusCard}</section>}
 
     {plan.workflow?.minute_backlog && <p className="plan-supplement">{minuteWarning(plan.workflow)}</p>}
+    {plan.watch_scope&&<details><summary>已成交持仓保护 v{plan.watch_scope.version} · 余单沿用 v{plan.approved_version}</summary>
+      <p>{plan.managed_positions?.filter(p=>Object.values(plan.watch_scope!.spec.positions??{}).includes(p.position_id)).map(p=>"#"+p.ticket).join("、")}</p>
+      <PlanSummary spec={plan.watch_scope.spec} showTitle={false}/></details>}
     {progress&&<OrderProgress progress={progress} offline={!!cached||!online||plan.workflow?.phase==="reconnecting"||plan.workflow?.freshness==="stale"}/>}
     <ScaleProgress plan={plan}/>
     {!terminal && (waitingForApproval ? plan.spec : plan.approved_spec)?.steps.filter(s=>s.condition?.scale).map(s=>{
@@ -663,7 +669,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       {error && <p role="alert" className="mobile-inline-error">{error}</p>}
       {quoteNotice && <p role="status" className="plan-sheet-muted draft-quote-notice">{quoteNotice}</p>}
       {(reviewing || pendingAmendment) && <Button disabled={disabled || busy}
-        onClick={() => batch ? manage?.("review") : navigate("edit")}>
+        onClick={() => watchEntry ? editDraft(plan) : batch && !plan.watch_protection ? manage?.("review") : navigate("edit")}>
         {pendingAmendment ? "核对批准结果" : "审阅修改"}
       </Button>}
       {waitingForApproval && plan.spec.split_entry && <p>拆票入场已关闭，请归档后另建单票计划。</p>}

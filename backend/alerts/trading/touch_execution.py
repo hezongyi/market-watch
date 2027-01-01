@@ -34,7 +34,20 @@ def _target(db, acct, plan, spec, step, at, tickets):
     if not enabled(acct):
         fail("TOUCH_UNAVAILABLE", "新版入场已关闭，保留持仓管理")
     if plan.approved_version != plan.version:
-        fail("REVIEW_CHANGED", "请先核对未批准修订")
+        from types import SimpleNamespace
+
+        from .entry_preparation import prepared
+        from .schemas import PlanSpec
+
+        prep = prepared(db, plan)
+        approved = db.get(m.Revision, (plan.id, plan.approved_version))
+        if not prep or not prep.value.get("watch_v1") or not approved:
+            fail("REVIEW_CHANGED", "请先核对未批准修订")
+        signed = PlanSpec.model_validate(approved.spec)
+        if not signed.touch or signed != spec or step != signed.steps[0]:
+            fail("REVIEW_CHANGED", "仅允许当前批准版本继续值守")
+        plan = SimpleNamespace(id=plan.id, account_id=plan.account_id, state=plan.state,
+                               version=plan.approved_version, approved_version=plan.approved_version)
     from .touch import reserved
 
     remaining = D(spec.max_account_risk_usd) - reserved(db, acct, plan.id)

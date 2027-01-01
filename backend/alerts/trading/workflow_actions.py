@@ -202,7 +202,7 @@ def change(db, acct, q):
     updates = {}
     if action == "withdraw":
         service.ensure_mutable(db, acct)
-        if row.approved_version == row.version or withdrawn(db, row):
+        if row.approved_version == row.version or withdrawn(db, row) or state.facts.get("scope_version") == row.version:
             fail("VERSION_CONFLICT", "没有待批准的修订")
         updates["withdrawn"] = row.version
     elif action in {"pause_risk", "cancel_entry"}:
@@ -330,6 +330,14 @@ def replacement(db, acct, row, spec):
         return False
     service.ensure_mutable(db, acct)
     old = PlanSpec.model_validate(db.get(m.Revision, (row.id, row.approved_version)).spec)
+    watch = entry_preparation.prepared(db, row).value.get("watch_v1")
+    if watch:
+        if not old.touch or not spec.touch:
+            return False
+        before, after = old.steps[0].intent, spec.steps[0].intent
+        if ((before.symbol, before.order_type, before.lots, old.entry_policy.parts)
+                != (after.symbol, after.order_type, after.lots, spec.entry_policy.parts)):
+            return False
     gate = db.get(m.PlanControl, row.id)
     if (
         any(entry_preparation.mode(s) not in {"signal", "capture", "pending"} for s in (spec, old))
@@ -368,6 +376,9 @@ def replacement(db, acct, row, spec):
         )
     if row.state != "paused_entries" or (entry_preparation.mode(old) != "pending" and not rolling_entry(old.steps[0])):
         return False
+    if watch:
+        from .watch_policy import cancelled_batch
+        return cancelled_batch(db, acct, row, old, commands)
     if len(commands) == 1:
         c = commands[0]
         return (
@@ -439,7 +450,7 @@ def confirmed_cancellation(db, acct, row, spec, commands):
     )
 
 
-WORKFLOW_FORMAT = 13
+WORKFLOW_FORMAT = 14
 MINIMUM_FORMAT_KEY = "oms.minimum_workflow_format"
 
 

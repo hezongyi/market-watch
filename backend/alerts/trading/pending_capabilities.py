@@ -29,7 +29,7 @@ def missing(snapshot, kind, *, gtc=False):
 def admission(acct):
     return (
         acct.id in settings.oms_trend_pending_accounts
-        and acct.snapshot.get("gateway_workflow") in (11, 12, 13)
+        and acct.snapshot.get("gateway_workflow") in (11, 12, 13, 14)
         and acct.sequence > 0
     )
 
@@ -102,7 +102,7 @@ def report(acct, at, sources=None):
         else "等待本次连接的完整账户快照"
         if not current
         else "等待支持长期挂单的交易网关"
-        if snap.get("gateway_workflow") not in (12, 13) or WORKFLOW_FORMAT < 12
+        if snap.get("gateway_workflow") not in (12, 13, 14) or WORKFLOW_FORMAT < 12
         else "请核对 MT4 终端和桥接的长期挂单及票据能力"
         if gtc_missing
         else None

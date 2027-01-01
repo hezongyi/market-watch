@@ -115,7 +115,8 @@ def touch_stops(db, acct, plan, commands, positions, orders):
     """Validate every original fill and any authoritative pre-fill stop changes."""
     from .positions import current_openings, same_order
     from .reconciliation import matches
-
+    from .watch_scope import current
+    scoped = current(db, plan)
     entries = {}
     for cmd in commands:
         result = cmd.result or {}
@@ -136,10 +137,18 @@ def touch_stops(db, acct, plan, commands, positions, orders):
     for pos in positions:
         entry = entries.get(pos.origin_key)
         order = orders.get(pos.ticket)
+        expected = entry
+        if scoped and entry and order:
+            from ..capabilities.context import CapabilityError
+            from .handoff import verified_order
+            try:
+                expected = verified_order(db, acct, pos)
+            except CapabilityError:
+                return False
         if (pos.source_plan_id != plan.id or not entry or not order
                 or not matches(entry, pos.anchor, command_id=pos.origin_key)
                 or not same_order(pos, order, openings)
-                or any(Decimal(order.get(k) or 0) != Decimal(entry.get(k) or 0) for k in ("sl", "tp"))):
+                or any(Decimal(order.get(k) or 0) != Decimal(expected.get(k) or 0) for k in ("sl", "tp"))):
             return False
     return bool(positions)
 
@@ -635,7 +644,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             or (plan.state == "released" and kind == "management_released" and payload.get("items")
                 and payload.get("plan_id") == pid and approved_revision and payload.get("digest") == approved_revision.digest
                 and payload.get("version") == plan.version and (plan.version == plan.approved_version or
-                    (pid in controls and controls[pid].facts.get("withdrawn") == plan.version)))
+                    (pid in controls and plan.version in (controls[pid].facts.get("withdrawn"), controls[pid].facts.get("scope_version")))))
             or (plan.state == "expired" and kind == "plan_expired" and (
                 (payload.get("reason") == "user_stopped" and payload.get("version") == plan.approved_version)
                 or (payload.get("reason") == "user_cancelled" and payload.get("entry_cancelled"))))
@@ -777,7 +786,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 conflict = True
         control = controls.get(pid)
         flags = control.facts if control else {}
-        discarded = flags.get("withdrawn") == p.version
+        discarded = flags.get("withdrawn") == p.version or flags.get("scope_version") == p.version
         if discarded:
             from types import SimpleNamespace
 
@@ -796,6 +805,15 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         cancelled = p.state == "expired" and withdrawal == "manual" and bool(p.approved_version)
         if cancelled:
             results[pid] = "user_cancelled"
+        if touch and flags.get("scope_parent") == p.approved_version and flags.get("scope_version"):
+            from .schemas import PlanSpec
+            from .touch import expand
+            projected = expand(db, p, PlanSpec.model_validate(spec))
+            spec = projected.model_dump(mode="json", exclude_none=True)
+            confirmed = {cmd.step_id for cmd in current if cmd.state == "succeeded"
+                         and (cmd.result or {}).get("broker_verified") and cmd.payload.get("action") == "modify"}
+            spec["steps"] = [s for s in spec["steps"] if s["module"] == "entry" or
+                             (s["id"] not in confirmed and not facts[pid].get(s["id"], {}).get("consumed"))]
         classification = facts[pid]
         complete_fill_verified = False
         reliable = bool(fresh and snap.get("ea_online") and snap.get("broker_online")
@@ -941,6 +959,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                   "sl", "tp", "profit", "swap", "commission")
         selected = {pos.ticket for pos in positions} | {o["ticket"] for o in pending}
         wf = dict(
+            watch_protection=flags.get("watch_protection_version") == p.approved_version and bool(p.approved_version),
             watch_grant=bool(touch and prep and prep.get("watch_v1")),
             watch_verified_at=snap.get("captured_at"),
             watch_reliable=reliable and not conflict,
