@@ -1,16 +1,28 @@
-.watch-health { background:var(--surface); padding:0 12px; border-radius:14px; margin:5px 0 10px; line-height:1.65; }
+.watch-health { background:var(--surface); padding:0 12px; border-radius:14px; margin:5px 0 10px; font-size:1.07143rem; line-height:1.5; }
 .watch-health summary,.watch-proof { display:flex; gap:6px; align-items:center; }
-.watch-health summary { min-height:44px; cursor:pointer; color:var(--muted); }
-.watch-health summary b { color:var(--warning); font-size:1rem; }
-.watch-health summary b.trade-gain { color:var(--up); }
-.watch-health summary span { margin-left:auto; text-align:end; font-size:.82rem; }
-.watch-health[open] { padding-bottom:10px; }
-.watch-health[open] summary svg:last-child { transform:rotate(180deg); }
-.watch-unit { margin-left:auto; font-size:.84rem; font-weight:400; color:var(--muted); }
-.watch-filters { display:flex; flex-wrap:wrap; gap:6px; }
-.trading-page .watch-filters button { border-radius:12px; min-height:40px; height:auto; padding:7px 12px; color:var(--muted); background:var(--surface); }
-.trading-page .watch-filters button[aria-pressed=true], .watch-frames button[aria-pressed=true] { background:var(--selected); color:var(--accent); font-weight:700; }
-.trading-page button.trading-plan-row:has(.oms-ticket-card) { gap:3px; padding:11px 2px; }
+.watch-health summary { min-height:44px; cursor:pointer; color:var(--warning); -webkit-tap-highlight-color:transparent; user-select:none; }
+.watch-health summary.trade-gain { color:var(--up); }
+.watch-health summary span { margin-left:auto; text-align:end; font-size:.89em; color:var(--muted); }
+.watch-health summary svg:last-child { color:var(--muted); }
+.watch-health[open] { padding-bottom:12px; }
+.watch-health > div { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:43px; color:var(--muted); font-size:.94em; }
+.watch-health > div + div { border-top:1px solid var(--line); }
+.watch-health > div span { color:var(--text); text-align:end; max-width:70%; overflow-wrap:anywhere; }
+.watch-health footer,.watch-health small { display:block; color:var(--muted); margin-top:7px; font-size:.84em; }
+.watch-health footer svg { display:inline; vertical-align:middle; margin-right:5px; }
+.watch-unit { margin-left:auto; font-size:.95357rem; font-weight:450; color:var(--muted); }
+.watch-filters { display:flex; flex-wrap:wrap; gap:5px; }
+.trading-page .watch-filters button { border:0; border-radius:9px; min-height:36px; height:auto; padding:5px 10px; font-size:.964286rem; line-height:1.5; color:var(--muted); background:var(--surface); }
+.trading-page .watch-filters button[aria-pressed=true], .watch-frames button[aria-pressed=true] { background:var(--selected); color:var(--accent); font-weight:600; }
+.trading-page button.trading-plan-row[data-watch-row=true] { gap:2px; padding:8px 0; }
+.trading-page [data-watch-row=true] .plan-instrument { font-size:.99343rem; font-weight:450; line-height:1.5; }
+.trading-page [data-watch-row=true] .plan-instrument strong { font-size:1.30714rem; font-weight:700; }
+.trading-page [data-watch-row=true] .plan-instrument b { font-size:1.07186rem; font-weight:620; }
+.trading-page [data-watch-row=true] .plan-status { font-size:.92143rem; font-weight:560; line-height:1.5; }
+.trading-page [data-watch-row=true] .oms-ticket-block,.trading-page .watch-result { font-size:1.03929rem; line-height:1.5; color:var(--muted); }
+[data-watch-row=true] .oms-ticket-block .plan-line b,.watch-result b { font-size:1.12243rem; font-weight:700; }
+[data-watch-row=true] .watch-prices { font-size:.84643rem; font-weight:450; line-height:1.32; }
+[data-watch-row=true] .watch-prices b { font-size:1.02857rem; font-weight:560; }
 .oms-ticket-card,.oms-ticket-block { display:grid; gap:6px; min-width:0; width:100%; overflow-wrap:anywhere; font-size:.91rem; font-variant-numeric:tabular-nums; color:var(--muted); line-height:1.4; }
 .oms-ticket-block + .oms-ticket-block { border-top:1px solid var(--line); padding-top:7px; }
 .oms-ticket-block .plan-line { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; }
@@ -59,3 +71,5 @@
 .watch-review dt,.watch-review small { color:var(--muted); }
 .watch-review dd { margin:0; font-weight:650; }
 .entry-watch .watch-card:has(.oms-ticket-card) > .watch-line { margin-inline:16px; }
+.trading-page [data-watch-row=true] .plan-status svg { display:none; }
+.trading-page [data-watch-row=true] .plan-status::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:1.5px 1.5px 0 0; transform:rotate(45deg); margin-inline:2px 4px; }

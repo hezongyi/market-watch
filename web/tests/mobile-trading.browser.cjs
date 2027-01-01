@@ -889,6 +889,12 @@ const server = http.createServer(async (req, res) => {
    const card=trade.locator('[data-trading-group=watch] .oms-ticket-card');
    for(const text of ['1.06239','1.06425','1.05890','2.70 USD','1.06270'])await expect(card).toContainText(text);
    await expect(trade.locator('.watch-health')).toContainText('未配置');
+   const summary=trade.locator(".watch-health summary");
+   await summary.click();
+   await expect(trade.locator(".watch-health > div")).toHaveCount(4);
+   await expect(trade.locator(".watch-health footer")).toBeVisible();
+   await summary.click();
+   await expect(trade.locator(".watch-health footer")).toBeHidden();
    for(const name of ['持仓','挂单','全部']){
      await trade.locator('.watch-filters').getByRole('button',{name,exact:true}).click();
      await expect(card).toHaveCount(1);

@@ -1,6 +1,6 @@
 import {planPresentation} from "./planPresentation";
-import { Radio, ChevronDown, ShieldCheck } from "lucide-react";
-import { displayTime } from "../displayTime";
+import { Bell, Radio, ChevronDown, ShieldCheck } from "lucide-react";
+import { displayOffset, displayTime } from "../displayTime";
 import { decimalPlaces, money, price } from "./format";
 import { fresh, distanceSize, distanceUnit } from "./directOpenSizing";
 import { pnlDecimal, summarizePnl } from "./orderPnl";
@@ -30,12 +30,15 @@ export function WatchHealth({account,stale}:{account:Account;stale:boolean}) {
   const market=!!symbols.size&&!missing.length&&plans.every(p=>!p.workflow?.interruption&&!p.workflow?.minute_backlog);
   const verified=bridge&&s.complete&&!account.unknown_commands?.length&&plans.every(p=>!p.workflow?.position_conflict&&p.workflow?.watch_reliable&&recent(p.workflow.watch_verified_at)&&!Number(p.workflow.in_flight_lots));
   const ready=bridge&&worker&&market&&verified&&!account.page?.group_cursors?.watching;
-  return <details className="watch-health"><summary><Radio size={17}/><b className={ready?"trade-gain":""}>OMS {ready?"值守正常":"部分待核实"}</b><span>{s.captured_at?elapsed(s.captured_at):"暂无快照"}</span><ChevronDown size={15}/></summary>
-    <div>账户桥接 · {bridge?"在线":"待核实"}</div>
-    <div>执行巡检 · {worker?displayTime(h!.worker!,true):"尚未核实"}</div>
-    <div>行情 · {market?"报价有效":missing.join(" ")+" 待核实"}</div>
-    <div>券商订单 · {verified?"已加载计划已核对":"待核对"}</div>
-    <div>外部通知 · {notificationStatus(account)}</div></details>;
+  return <details className="watch-health">
+    <summary className={ready?"trade-gain":""}><Radio size={17}/><b>OMS {ready?"值守正常":"部分待核实"}</b><span>{s.captured_at?elapsed(s.captured_at)+"快照":"暂无快照"}</span><ChevronDown size={15}/></summary>
+    <div>账户桥接<span>{bridge?"在线":"待核实"}</span></div>
+    <div>执行进程<span>{worker?"巡检完成 · "+elapsed(h!.worker!):"尚未核实"}</span></div>
+    <div>行情<span>{market?"更新正常":missing.join(" ")+" 待核实"}</span></div>
+    <div>订单核对<span>{verified?"已加载计划已核对":"待核对"}</span></div>
+    <footer><Bell size={15}/>执行通知 · {notificationStatus(account)}</footer>
+    <small>{displayOffset()} · 通道配置仅表示已设置，不能证明手机已收到通知。</small>
+  </details>;
 }
 
 export function WatchCard({account,plan,stale,detail=false,hero=false}:{account:Account;plan:Plan;stale:boolean;detail?:boolean;hero?:boolean}) {
