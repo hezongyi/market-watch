@@ -1,7 +1,7 @@
 import {api} from "../../api";
 import type {PlanHistory} from "./PlanHistoryPanel";
 import {money, price} from "./format";
-import { WatchCard, watchIssue } from "./WatchCard";
+import { WatchCard } from "./WatchCard";
 import { useEffect, useState } from "react";
 import { logTradingReadFailure } from "./trading";
 import { StatusMark } from "./PlanStatusHelp";
@@ -107,8 +107,6 @@ export default function TradingPlanList({
       const frame = step?.condition?.capture?.timeframe ?? step?.condition?.signal?.timeframe;
       const compact=account?.watch_v1 && ["fixed_stop","managed","pending"].includes(row.key) && group==="watch" && !!p.workflow?.watch_orders?.length &&
         !p.workflow.position_conflict && !p.workflow.reconnecting;
-      const issue=account?.watch_v1 && group!=="ended" && (group==="watch" || p.workflow?.running || p.workflow?.watch_orders?.length)
-        ? watchIssue(account,p,stale) : "";
       const closed=account?.watch_v1 && group==="ended" && row.key==="closed";
       const record=closed && history?.key===historyKey ? history.items?.find(item=>item.plan_id===p.id) : undefined;
       const validRecord=record && !record.voided && record.orders?.every(o=>o.account_id===account?.id) ? record : undefined;
@@ -127,7 +125,6 @@ export default function TradingPlanList({
             </span>
             <StatusMark code={row.key} />
           </span>
-          {issue&&<span className="watch-issue">{issue}</span>}
           {closed&&<span className="plan-line watch-result">
             <span>{closedVolume(validRecord)}</span>
             {net!=null?<b className={Number(net)<0?"trade-loss":Number(net)>0?"trade-gain":""}>{Number(net)>0?"+":""}{money(net)}</b>:<span>净盈亏待核实</span>}

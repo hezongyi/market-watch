@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { logEvent } from "../logs";
 import {planPresentation} from "./planPresentation";
 import { ShieldCheck } from "lucide-react";
 import { displayTime } from "../displayTime";
@@ -21,7 +22,7 @@ export function notificationStatus(account:Account) {
   return h?.notifications==="delivery_error"?"最近投递失败":h?.notifications==="phone_topic_missing"?"未配置":h?.notifications==="phone_delivery_disabled"?"已关闭":
     h?.notifications==="configured"&&recent(h.checked_at,90000)?"已配置 · 设备实收待核实":"投递状态待核实";
 }
-export function watchIssue(account:Account, plan:Plan, stale:boolean) {
+function watchIssue(account:Account, plan:Plan, stale:boolean) {
   const snapshot=account.snapshot;
   const now=Date.now();
   const symbols=new Set(plan.approved_spec?.steps.map(step=>step.intent.symbol) ?? []);
@@ -38,7 +39,7 @@ export function watchIssue(account:Account, plan:Plan, stale:boolean) {
   return issues.join(" · ");
 }
 
-// Only the list notice has a grace period. Verification and trading keep their own deadlines.
+// Only diagnostic logging has a grace period. Verification and trading keep their own deadlines.
 function useLateUpdate(at:number|undefined) {
   const [,refresh]=useState(0);
   const deadline=at && at+25_000;
@@ -50,7 +51,7 @@ function useLateUpdate(at:number|undefined) {
   return !!deadline && Date.now()>=deadline;
 }
 
-export function WatchWarnings({account}:{account:Account}) {
+export function PlanDiagnostics({account,online,stale}:{account:Account;online:boolean;stale:boolean}) {
   const s=account.snapshot;
   const worker=account.watch_health?.worker;
   const watching=account.plans.filter(p=>p.workflow?.group==="watching" && p.workflow.watch_orders?.length);
@@ -58,15 +59,33 @@ export function WatchWarnings({account}:{account:Account}) {
     ...watching.map(p=>p.workflow?.watch_verified_at??0));
   const lateSnapshot=useLateUpdate(snapshotAt);
   const lateWorker=useLateUpdate(worker??undefined);
-  const issues=[];
+  const issues:string[]=[];
   if(!s.ea_online || !s.broker_online) issues.push("桥接离线");
   else if(!s.complete) issues.push("订单快照不完整");
   else if(watching.some(p=>p.workflow?.watch_reliable===false && p.workflow.freshness==="fresh" && !p.workflow.position_conflict))
     issues.push("订单快照待核对");
-  else if(watching.length && (!snapshotAt || lateSnapshot)) issues.push("快照更新延迟，显示上次记录");
+  else if(watching.length && (!snapshotAt || lateSnapshot)) issues.push("快照更新延迟");
   if(!worker || lateWorker) issues.push("执行进程待核实");
   if(account.watch_health?.notifications==="delivery_error") issues.push("执行通知投递失败");
-  return issues.length ? <p className="trading-notice" role="status">{issues.join(" · ")}</p> : null;
+  for (const plan of account.plans) {
+    const w = plan.workflow;
+    if (w?.group === "ended" || !(w?.group === "watching" || w?.running || w?.watch_orders?.length)) continue;
+    const issue = watchIssue(account, plan, stale);
+    if (issue) issues.push(issue);
+  }
+  const message = !online ? "手机离线" : account.watch_v1 ? [...new Set(issues)].sort().join(" · ") : "";
+  const previous = useRef(new Map<string,string>());
+  useEffect(() => {
+    const last = previous.current.get(account.id) || "";
+    if (last === message || (!message && stale)) return;
+    previous.current.set(account.id, message);
+    logEvent({
+      module:"交易", action:"计划页状态", object:account.identity.environment+" · "+account.id.slice(-6),
+      message:message || "计划页异常已解除", level:message ? "warning" : "info",
+      result:message ? "failure" : "recovery",
+    });
+  }, [account.id, account.identity.environment, message, stale]);
+  return null;
 }
 
 function watchCurrent(plan:Plan,stale:boolean) {

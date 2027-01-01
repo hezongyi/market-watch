@@ -1,4 +1,4 @@
-import {WatchWarnings} from "./WatchCard";
+import {PlanDiagnostics} from "./WatchCard";
 import {PlanHelpButton} from "./PlanStatusHelp";
 import {verifyChartIntent,type ChartPreset} from "./chartDraft";
 import {TicketChart} from "./OrderChart";
@@ -583,7 +583,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
         <div className="trading-panel-scroll" ref={surface}>
     <PagePullRefresh surface={surface} enabled={online && !route && !sheetOpen && !accountsOpen && !filtersOpen && !pnlOpen && !busy}
       scope={accountId + tab} refreshing={pulling} refresh={() => {setPulling(true); changed();}} />
-    {!online && tab !== "overview" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
+    {!online && tab !== "overview" && tab !== "plans" && <p className="trading-notice" role="status">当前离线，仅显示本次页面已读取的状态。交易操作已停用。</p>}
     {targetCommand && targetAccount === account?.id && <p className="trading-hash">关联指令：{targetCommand}</p>}
     {!account ? <p className="trading-empty" role="status">{readAt ? "当前账户不可用。请核对账户授权。" : !online ? "尚无可显示的账户快照" : ""}</p> : <>
         {(tab==="overview"||tab==="orders"||tab==="plans") && account.unknown_commands?.map(c=>
@@ -595,7 +595,7 @@ export default function TradingPage({ online, target, session, openChart }: { on
           <TradingOverview session={session} key={account.id} account={account} online={online} stale={stale} unavailable={stale} active={!route && tab === "overview"} refresh={refresh} changed={changed} openPlans={() => locate("plans", "watch")} openOrders={group => locate("orders", group)} openAttention={() => locate("plans", "attention")} openHistory={() => setTab("events")} verifiedRead={verifiedRead} selectMonth={value => {setMonthlySelection(value); setTab("events");}} />
         </TabsContent>
         <TabsContent value="plans">
-          {account.watch_v1&&<WatchWarnings account={account}/>}
+          {tab==="plans" && <PlanDiagnostics account={account} online={online} stale={stale}/>}
           {!account.plans.length && (account.archive_account_ids ? <p className="trading-empty">全部归档视图提供历史订单和盈亏统计。</p> :
             <div className="empty trading-plan-empty" role="status"><CircleCheck size={28} aria-hidden="true" /><h3>暂无交易计划</h3></div>)}
           {!!account.plans.length && <TradingPlanList key={account.id} refresh={refresh} online={online} account={account} stale={stale} plans={account.plans} attentionPlanIds={protectionAttentionPlanIds}
