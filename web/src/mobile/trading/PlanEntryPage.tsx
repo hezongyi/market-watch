@@ -384,13 +384,14 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
       }
       if(active){
         session.snapshots.put(templateKey,items);
+        setTemplateBusy(false);
         setTemplates(items);
         setPickedTemplate(items.find(t=>availableTemplate(t)&&!templateNeedsBinding(t))?.template_id ?? items.find(availableTemplate)?.template_id ?? "");
       }
     })().catch(e => {
-      if (active) setTemplateMessage(errorMessage(e));
-    }).finally(() => {
-      if (active) setTemplateBusy(false);
+      if (!active) return;
+      setTemplateBusy(false);
+      setTemplateMessage(errorMessage(e));
     });
     return () => { active = false; };
   }, [choosingTemplate, templates, account.id, retryTemplates]);
