@@ -201,6 +201,8 @@ const server = http.createServer(async (req, res) => {
       current:{giveback:'6',floating:'0', stopped:'-5',risk:'5'},allocation:{reachable:'0.03',paths:[{count:2,lots:'0.03',includes_once:false}]},
       rows:[{lots:'0.02',price:'1.101',sl:'1.098',before:{giveback:'6'},after:{average:'1.100',lots:'0.03',giveback:'12',risk:'11',after:'-6',stopped:'-11'},remaining:'19'}]});
   }
+  if(url.pathname==='/api/trading/entry-stop' && process.env.MOBILE_WATCH_TIMING)
+    return json({estimated_at:Date.now(),trend:{price:'1.09800'},budget:{lots:'0.03',worst_risk:'27.08'}});
   if(url.pathname==='/api/trading/entry-stop')return json({budget:{lots:'0.01',worst_risk:'9.08'},sl:'1.10700',start:(Math.floor(now/14400000)-2)*14400000,end:(Math.floor(now/14400000)-1)*14400000,high:'1.10640',low:'1.09800'});
   if(url.pathname==='/api/trading/entry-offset') {
     if(process.env.MOBILE_CAPTURE_GUARD) {
@@ -637,6 +639,29 @@ const server = http.createServer(async (req, res) => {
         await page.waitForTimeout(120);
       };
       const primary=line.locator('.trend-primary');
+      if(process.env.MOBILE_WATCH_TIMING){
+        account.watch_v1=account.touch_entry_v1=account.opening_editor_v2=true;
+        account.trend_pending={format:14,current:true,gtc:{admitted:true,required:12,missing:[]},
+          symbols:{EURUSD:{trade_allowed:true,gtc:{can_submit:true,rolling:true,kinds:['buy_stop','sell_stop']}}}};
+        await newRulePlan();
+        await editor.getByRole('button',{name:'放大价格预览'}).click({timeout:4000});
+        await dialog().getByRole('button',{name:'编辑锚点'}).click();
+        await ready();
+        const start=performance.now();
+        await button('确认起点 A').tap();
+        await button('确认终点 B').tap();
+        await apply.tap();
+        for(const [id,value] of [['lots','0.03'],['sl','1.10700'],['loss','50'],['risk','100']])
+          await editor.locator('#plan-'+id).fill(value,{timeout:4000});
+        await expect(reviewPlan()).toBeEnabled();
+        await reviewPlan().click();
+        await expect(editor).toHaveAccessibleName('审阅计划');
+        assert.equal(savedPlan.spec.steps[0].condition.signal.points.length,2);
+        assert.equal(savedPlan.spec.entry_policy.parts,3);
+        console.log('趋势线图选锚点至审阅（自动化 ms）',Math.round(performance.now()-start));
+        assert.deepEqual(errors,[]);
+        return;
+      }
       await newRulePlan();
       await entryMode('趋势线').click();
       if(process.env.MOBILE_ROLLING){
