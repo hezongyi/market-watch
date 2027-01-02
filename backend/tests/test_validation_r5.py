@@ -228,3 +228,29 @@ def test_snapshot_continuation_without_holiday_proof(monkeypatch):
     data["quote"]["observed_at"] = data["at"] + 1
     with pytest.raises(CapabilityError, match="时间"):
         project(data["bars"])
+
+
+def test_fractional_tick_value_settles_each_ticket_with_valid_snapshot(monkeypatch):
+    from decimal import Decimal
+
+    from alerts.config import settings
+    from alerts.simulation.scenarios import exercise, scenario
+
+    for key in (
+        "oms_watch_accounts",
+        "oms_touch_accounts",
+        "oms_trend_pending_accounts",
+        "oms_ticket_terms",
+    ):
+        monkeypatch.setattr(settings, key, getattr(settings, key))
+    monkeypatch.setattr(settings, "database_url", "sqlite://")
+    data = validation_fixture()
+    data["contract"]["tick_value"] = "0.7365891234"
+    data["contract"]["margin_per_lot"] = "123.1234567891"
+    with scenario(data) as run:
+        before = Decimal(run.terminal.snapshot()["balance"])
+        result = exercise(run, "Q04")
+        assert result["outcome"] == "passed", result["reason"]
+        snap = schemas.Snapshot.model_validate(run.terminal.snapshot())
+        assert not snap.orders and len(snap.history) == 3
+        assert Decimal(snap.balance) == before + sum(Decimal(o.profit) for o in snap.history)

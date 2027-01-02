@@ -12,6 +12,11 @@ from ..trading.domain import check_order_grid
 from .market import IDENTITY
 
 
+def amount(value):
+    """Serialize virtual account money within the snapshot decimal contract."""
+    return format(value, ".10f").rstrip("0").rstrip(".")
+
+
 class VirtualTerminal(MockTerminal):
     def __init__(self, market, snapshot, path=":memory:"):
         if snapshot["identity"] != IDENTITY:
@@ -56,10 +61,10 @@ class VirtualTerminal(MockTerminal):
                 * rate
                 * Decimal(closed["lots"])
             )
-            closed.update(close_price=str(price), close_time=self.stamp(), profit=str(profit))
+            closed.update(close_price=str(price), close_time=self.stamp(), profit=amount(profit))
             receipt["evidence"]["order"] = closed
             for key in ("balance", "closed_net"):
-                snap[key] = str(Decimal(snap[key]) + profit)
+                snap[key] = amount(Decimal(snap[key]) + Decimal(closed["profit"]))
             with self.db:
                 self.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
                 self.db.execute(
@@ -117,7 +122,7 @@ class VirtualTerminal(MockTerminal):
             profit = (
                 sign * (exit_price - Decimal(order["open_price"])) * rate * Decimal(order["lots"])
             )
-            order["profit"] = str(profit)
+            order["profit"] = amount(profit)
             sl, tp = Decimal(order["sl"]), Decimal(order["tp"])
             if value_only:
                 continue
@@ -131,16 +136,16 @@ class VirtualTerminal(MockTerminal):
                 snap["history"].append(order)
                 snap["orders"].remove(order)
                 for key in ("balance", "closed_net"):
-                    snap[key] = str(Decimal(snap[key]) + profit)
+                    snap[key] = amount(Decimal(snap[key]) + Decimal(order["profit"]))
         floating = sum(Decimal(o["profit"]) for o in snap["orders"])
-        snap["equity"] = str(Decimal(snap["balance"]) + floating + self.fixed_equity)
+        snap["equity"] = amount(Decimal(snap["balance"]) + floating + self.fixed_equity)
         margin = sum(
             Decimal(o["lots"]) * Decimal(i["margin_per_lot"])
             for o in snap["orders"]
             for i in snap["instruments"]
             if i["symbol"] == o["symbol"] and o["status"] == "position"
         )
-        snap["free_margin"] = str(Decimal(snap["equity"]) - margin - self.fixed_margin)
+        snap["free_margin"] = amount(Decimal(snap["equity"]) - margin - self.fixed_margin)
         with self.db:
             self.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
 
