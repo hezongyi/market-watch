@@ -291,23 +291,48 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         return data
     try:
         check_terminal(db, acct, revision, symbol)
-        bars = managed_exit.candles_covering(db, signal, symbol, at, signal.points[0].start)
-        from .closed_market import intervals, stable, window
+        from .closed_market import intervals, snapshot_window, stable, window
 
         data["breaks"] = intervals(db, acct, symbol, at)
-
-        data["closed_interval"] = window(db, acct, signal, bars, quote, check, at)
+        quick = q.mode == "quick" and ownership is None and not namespace
+        orders = data.get("current", {}).get("orders", [])
+        exits_only = quick and bool(orders) and all(o["status"] == "position" for o in orders)
+        bars = (
+            []
+            if exits_only
+            else managed_exit.candles_covering(db, signal, symbol, at, signal.points[0].start)
+        )
+        stale = at - quote["observed_at"] > 15000
+        if exits_only:
+            data["closed_interval"] = snapshot_window(
+                db, signal, bars, quote, check, at, data["breaks"], exits_only=True
+            )
+        elif quick and stale:
+            # Preserve verified dealer hours when available. A failed check may
+            # annotate the gap, so only copy its diagnostics on success.
+            verified = check.copy()
+            try:
+                data["closed_interval"] = window(db, acct, signal, bars, quote, verified, at)
+            except CapabilityError:
+                data["closed_interval"] = snapshot_window(
+                    db, signal, bars, quote, check, at, data["breaks"]
+                )
+            else:
+                check.update(verified)
+        else:
+            data["closed_interval"] = window(db, acct, signal, bars, quote, check, at)
         if (
-            check.get("simulated_open")
+            (check.get("simulated_open") or (check.get("snapshot_simulation") and stale))
             and q.origin == "current"
             and not stable(db, acct, row, data, quote["observed_at"])
         ):
-            missing.append("休市前报价与当前订单、管理或回执时间不一致")
+            missing.append("最后报价与当前订单、管理或回执时间不一致")
             return data
     except CapabilityError as exc:
         # Only expose fixed public reasons. Provider failures can include private identifiers.
         known = {
             "等待最新收盘 K 线确认",
+            "报价与最后确认柱不连续",
             "缺少休市前可核实的双边报价",
             "无法确认下个模拟交易时段",
             "报价时间与检查时刻冲突",
@@ -325,7 +350,7 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
     except ValueError:
         missing.append("锚点或已确认参考柱不可用")
         return data
-    if not bars or len(bars) > 3000:
+    if (not bars and not exits_only) or len(bars) > 3000:
         missing.append("参考柱为空或超出演练容量")
         return data
     data["bars"] = [

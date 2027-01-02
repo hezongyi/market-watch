@@ -96,11 +96,19 @@ def test_current_snapshot_restores_ticket_identity_and_nullable_expiry(monkeypat
                 from alerts.trading.domain import fail
 
                 with monkeypatch.context() as patch:
+
                     def wait_for_close(*args):
                         fail("ANALYSIS_INPUT_PENDING", "等待最新收盘 K 线确认")
 
                     patch.setattr(managed_exit, "trend_window", wait_for_close)
-                    assert freeze(db, acct, q)["missing"] == ["EURUSD H1 · 等待最新收盘 K 线确认"]
+                    if held:
+                        patch.setattr(managed_exit, "candles_covering", wait_for_close)
+                        isolated = freeze(db, acct, q)
+                        assert not isolated["missing"] and isolated["bars"] == []
+                    else:
+                        assert freeze(db, acct, q)["missing"] == [
+                            "EURUSD H1 · 等待最新收盘 K 线确认"
+                        ]
                 snap = acct.snapshot
                 extra = dict(snap["orders"][0], ticket="foreign-ticket")
                 acct.snapshot = dict(snap, orders=[*snap["orders"], extra])
