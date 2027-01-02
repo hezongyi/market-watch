@@ -73,6 +73,7 @@ class Runtime:
             and self.practice["symbol"] == "EURUSD"
         )
         self.tape.allow_gaps = bool(self.modeled and self.practice.get("allow_gaps"))
+        self.tape.strict_practice = self.modeled and not self.tape.allow_gaps
         if self.tape.allow_gaps and not checkpoint:
             from .minute_model import record_gap
 

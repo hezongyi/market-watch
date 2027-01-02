@@ -10,6 +10,7 @@ from . import models as m
 from .domain import ACTIVE, FRESH_MS, blockers, digest, fail, verified_stop
 from .entry_signal import summary
 from .plan_outcome import outcome_code, withdrawal_reason
+from .watch_policy import workflow_allowed
 
 END = {"completed", "expired", "released", "transferred", "archived"}
 GROUPS = ("processing", "watching", "ended")
@@ -1013,7 +1014,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                     f.get("reason")=="CANCEL_FAILED" for f in facts[pid].values()
                 )
             ),
-            controls_enabled=acct.identity.get("environment") == "demo",
+            controls_enabled=workflow_allowed(acct, touch_policy(spec)) or (touch and acct.identity.get("environment") == "live"),
             created_at=rev.plan_created_at,
             ended_at=ended.get(pid) if terminal else None,
             outcome=(outcomes.get(pid) or p.state) if terminal else None,
@@ -1043,7 +1044,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             management_deadline=spec.get("expires_at"),
             management_end=spec.get("management_end", "fixed"),
         )
-        wf["actions"] = decisions(wf, visible, spec, prep, acct.enabled)
+        wf["actions"] = decisions(wf, visible, spec, prep, acct.enabled and (not touch or workflow_allowed(acct, True)))
         rows.append(
             dict(
                 id=pid,

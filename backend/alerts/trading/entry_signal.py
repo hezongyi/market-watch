@@ -199,11 +199,21 @@ def trend_threshold(db, source, bar, line, at):
     return value
 
 
-def rolling_target(db, source, bars, at, rule):
+def watch_history(db, acct, symbol, source):
+    from .watch_policy import enabled
+
+    feed = db.info.get("simulation_feed") if db is not None else None
+    return (enabled(acct) and symbol in {"EURUSD", "USDCAD"}
+            and source.calendar == "ny17" and source.timeframe in {"H1", "H4", "D1"}
+            and not source.multiplier and not getattr(feed, "strict_practice", False))
+
+
+def rolling_target(db, source, bars, at, rule, observed=False):
     """Project exactly one trading bar beyond the last confirmed observation."""
     from .managed_exit import trend_price, trend_window
 
-    rows, _ = trend_window(db, source, bars, source.points, at)
+    gaps = [] if observed else None
+    rows, _ = trend_window(db, source, bars, source.points, at, history_gaps=gaps)
     level = trend_price(rows, source.points, project_next=True)
     if level is None or level <= 0:
         fail("DRAWING_BINDING_CHANGED", "当前趋势线投影须大于零")
@@ -214,7 +224,8 @@ def rolling_target(db, source, bars, at, rule):
     if Decimal(target) <= 0:
         fail("PRICE_STEP", "挂单目标必须为正")
     return dict(price=target, line=format(level, "f"), offset=format(raw - level, "f"),
-                reference_end=bar["end"], revision_id=source.revision_id)
+                reference_end=bar["end"], revision_id=source.revision_id,
+                **({"history_gaps": gaps} if observed else {}))
 
 
 def trend_cross(db, source, symbol, end, at, rule):
@@ -286,7 +297,7 @@ def bind(db, acct, step, body, at, plan_id=None):
 
         bars = candles_covering(db, source, symbol, at, source.points[0].start)
         if source.trend_pending_v1:
-            body["intent"]["price"] = rolling_target(db, source, bars, at, contract(acct, step.intent))["price"]
+            body["intent"]["price"] = rolling_target(db, source, bars, at, contract(acct, step.intent), watch_history(db, acct, symbol, source))["price"]
             return
         rows, level = trend_window(db, source, bars, source.points, at, drawing=True)
         check_latest_period(db, source, rows[-1], at)

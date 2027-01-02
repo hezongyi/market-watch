@@ -99,7 +99,21 @@ def review_reference(db, source, bars, offset, at):
     return window[0], window[-1]
 
 
-def trend_window(db, source, bars, points, at, *, drawing=False):
+def historical_break(left, right):
+    """NY17 FX only. Count absent weekday time without assuming a holiday."""
+    from ..domain import NY
+    from ..storage import instant
+
+    if right - left > 74 * 3600000:
+        fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
+    def trading_hour(t):
+        local = instant(t).astimezone(NY)
+        return (local.weekday() * 24 + local.hour + 7) % 168 < 120
+
+    return sum(trading_hour(t) for t in range(left, right, 3600000))
+
+
+def trend_window(db, source, bars, points, at, *, drawing=False, history_gaps=None):
     """Count actual confirmed bars. Only consult the calendar for holes."""
     rows = [b for b in bars if b["start"] >= points[0].start]
     if len(rows)<2 or rows[0]["start"]!=points[0].start:
@@ -113,8 +127,21 @@ def trend_window(db, source, bars, points, at, *, drawing=False):
         estimated = (db is not None and getattr(db.info.get("simulation_feed"), "allow_gaps", False)
                      and db.get_bind().dialect.name == "sqlite")
         for a, b in zip(rows, rows[1:]):
-            if not estimated and a["end"] < b["start"] and next(scheduled_bars(db,source,a["end"],b["start"]),None):
-                fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
+            if estimated or a["end"] >= b["start"]:
+                continue
+            left, right = a["end"], b["start"]
+            if not next(scheduled_bars(db, source, left, right), None):
+                continue
+            if history_gaps is not None:
+                hours = historical_break(left, right)
+                if not hours:
+                    continue
+                # A historical interruption is not proof of closure. Require two
+                # observed bars after it and bind the exact interval at approval.
+                if right < rows[-1]["start"] and hours <= 24 and len(history_gaps) < 8:
+                    history_gaps.append([left, right])
+                    continue
+            fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
         check_latest_period(db, source, rows[-1], at)
     value = trend_price(rows, points)
     if value is None or value <= 0:

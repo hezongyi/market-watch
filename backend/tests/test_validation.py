@@ -97,7 +97,7 @@ def test_current_snapshot_restores_ticket_identity_and_nullable_expiry(monkeypat
 
                 with monkeypatch.context() as patch:
 
-                    def wait_for_close(*args):
+                    def wait_for_close(*args, **kwargs):
                         fail("ANALYSIS_INPUT_PENDING", "等待最新收盘 K 线确认")
 
                     patch.setattr(managed_exit, "trend_window", wait_for_close)

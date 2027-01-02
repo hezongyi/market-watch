@@ -390,7 +390,7 @@ export default function TradingPlanSheet({ account, demo, instruments, cached,on
       })}>确认解除托管</Button>
     </footer>, footer)}
   </div>;
-  if (page === "edit") return <PlanAdjustment account={account} continuousAvailable={demo && account.until_flat_available===true} focusModule={params.get("module")} footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
+  if (page === "edit") return <PlanAdjustment account={account} continuousAvailable={(demo || !!plan.approved_spec?.entry_policy) && account.until_flat_available===true} focusModule={params.get("module")} footer={footer} summary={spec => <PlanSummary spec={spec} showTitle={false}/>}
     plan={plan} accountId={accountId} accountIdentity={accountIdentity} attempt={pendingAmendment}
     ruleContext={review?.orders[0] && {accountId,online,tick:instruments?.find(i=>i.symbol===review.orders[0].symbol)?.tick_size,symbol:review.orders[0].symbol,side:review.orders[0].order_type,
       source:exitSources?.[review.orders[0].symbol],currency,demo,

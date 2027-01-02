@@ -11,6 +11,7 @@ export function entryEstimate(preview: Awaited<ReturnType<typeof trading.preview
   const unavailable = first?.estimate_unavailable;
   return [
     first?.allocation?.length ? `实际 ${first.allocation.length} 份 · ${first.allocation.join(" + ")} 手${requested && requested>first.allocation.length?" · 总量不足请求份数":""}` : undefined,
+    first?.trend?.history_gaps?.length ? `按有效柱投影，历史缺口 ${first.trend.history_gaps.length} 处，最近一次截至 ${displayTime(first.trend.history_gaps.at(-1)![1],true)}，缺口内行情未知` : undefined,
     first?.trend && `投影 ${first.trend.line} + (${first.trend.offset}) → 目标 ${first.trend.price} · 参考收盘 ${displayTime(first.trend.reference_end,true)}`,
     first?.trend && first.stop && `止损 ${first.stop} · 预计费用 ${money(first.fee_usd??"0")} USD`,
     first?.stop_evidence?.historical && "历史试算 · 参考柱结束 "+displayTime(first.stop_evidence.end,true)+" · 开市后重算",

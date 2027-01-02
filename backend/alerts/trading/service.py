@@ -542,7 +542,8 @@ def state(db, acct, query=None, *, workflow_view=False):
     from .workflow_actions import require_capability
     try:
         require_capability(db)
-        continuous = acct.identity["environment"] == "demo"
+        from .watch_policy import workflow_allowed
+        continuous = workflow_allowed(acct, True)
     except CapabilityError:
         continuous = False
     from .touch import enabled
@@ -972,18 +973,22 @@ def save_plan(db, acct, q):
     from .entry_preparation import mode, require_single_entry
 
     require_single_entry(q.spec)
-    from .watch_policy import admit_revision
+    from .watch_policy import admit_revision, workflow_allowed
     if q.spec.touch and q.opening_choice:
         fail("TOUCH_ONLY", "触价挂单不支持开市补入")
     if q.spec.management_end=="until_flat":
         from .workflow_actions import require_capability
         require_capability(db)
-    if q.spec.management_end=="until_flat" and acct.identity["environment"]!="demo":
-        fail("DEMO_POLICY","持续管理当前仅开放模拟账户")
 
     existing = plan(db, acct, q.plan_id, lock=True) if q.plan_id else None
     previous = (PlanSpec.model_validate(db.get(m.Revision, (existing.id, existing.approved_version)).spec)
                 if existing and existing.approved_version else None)
+    if q.spec.management_end == "until_flat" and not workflow_allowed(acct, q.spec.touch):
+        from .watch_policy import is_protection_version, live_watch
+        if not (live_watch(acct) and previous and q.spec.positions
+                and (previous.touch or is_protection_version(db, existing))
+                and all(s.module == "protection" and s.intent.action == "modify" for s in q.spec.steps)):
+            fail("DEMO_POLICY", "当前账户未开放此类持续管理计划")
     admit_revision(db, acct, existing, q.spec, previous, draft=True)
     if q.entry_terms:
         terms = q.entry_terms

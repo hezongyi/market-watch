@@ -9,6 +9,17 @@ def enabled(acct):
     return acct.id in settings.oms_watch_accounts
 
 
+def live_watch(acct):
+    """All three per-account grants are required, independently of execution."""
+    return (acct.identity.get("environment") == "live" and enabled(acct)
+            and acct.id in settings.oms_touch_accounts
+            and acct.id in settings.oms_trend_pending_accounts)
+
+
+def workflow_allowed(acct, touch):
+    return acct.identity.get("environment") == "demo" or (touch and live_watch(acct))
+
+
 def validate(acct, spec, previous=None):
     if not enabled(acct):
         return

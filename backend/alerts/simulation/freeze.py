@@ -291,8 +291,11 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         return data
     try:
         check_terminal(db, acct, revision, symbol)
+        from ..trading.entry_signal import watch_history
         from .closed_market import intervals, snapshot_window, stable, window
 
+        if spec.touch and watch_history(db, acct, symbol, signal):
+            check["watch_history"] = True
         data["breaks"] = intervals(db, acct, symbol, at)
         quick = q.mode == "quick" and ownership is None and not namespace
         orders = data.get("current", {}).get("orders", [])

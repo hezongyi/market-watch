@@ -101,11 +101,11 @@ def market_wait(db, acct, step, at):
 
 
 def management_wait(acct, step, at):
-    """Keep conditional demo exits armed while the broker explicitly blocks trading."""
+    """Keep conditional exits armed while the broker explicitly blocks trading."""
     from .broker_sessions import status
     from .order_target import contract
-
-    if acct.identity["environment"] != "demo" or step.module not in {"protection", "exit"}:
+    from .watch_policy import workflow_allowed
+    if not workflow_allowed(acct, True) or step.module not in {"protection", "exit"}:
         return False
     symbol = step.intent.symbol
     session = status(acct, symbol, at)
