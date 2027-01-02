@@ -533,6 +533,7 @@ def health():
             "legacy_import": next(row for row in history_services if row["role"] == "compatibility"),
             "blocked_notifications": blocked,
             "delivery_enabled": transport_config(db)["enabled"],
+            "oms_development_simulation": settings.oms_development_simulation,
             "ntfy_configured": bool(transport_config(db)["topic"]),
             "mobile_condition": "开启即时投递；不要从最近任务划掉 ntfy。手机送达状态未知。",
         }

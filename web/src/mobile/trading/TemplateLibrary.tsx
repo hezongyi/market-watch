@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { useRef, useState } from "react";
 import { ArrowDownToLine, LayoutTemplate, ChevronRight } from "lucide-react";
 import { ApiError, errorMessage } from "../../api";
@@ -7,7 +8,7 @@ import { Input } from "../components/ui/input";
 import { EntryCheck, EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
 import { templateNeedsBinding } from "./recipeBinding";
 import { triggerNames } from "./PositionRules";
-import { trading, type Account, type Plan, type Recipe, type Step } from "./trading";
+import { type Account, type Plan, type Recipe, type Step } from "./trading";
 import "./template-library.css";
 
 function describe(step:Step) {
@@ -84,6 +85,7 @@ export function TemplateEditor({account,fixed,item:initial,online,busy,setBusy,d
   item?:Recipe; online:boolean; busy:boolean; setBusy(value:boolean):void;
   done(saved:Recipe,archive:boolean):void; back():void;
 }) {
+  const { trading } = useTradingEnvironment();
   const [modules,setModules]=useState<string[]>([]);
   const [latest,setLatest]=useState<Recipe>();
   const [conflict,setConflict]=useState(false);

@@ -1,9 +1,10 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
 import { FieldDescription } from "../components/ui/field";
 import { Button } from "../components/ui/button";
 import { DataInput, DataSelect } from "../DataFormParts";
 import MobileSheet from "../MobileSheet";
-import {api, errorMessage} from "../../api";
+import {errorMessage} from "../../api";
 
 export type HistoryFilters = {
   group: "closed" | "pending_history" | "cash";
@@ -69,6 +70,7 @@ function dateError(value: HistoryFilters) {
 export default function ArchiveFilters({open, plans, accountId, accountIds, value, close, apply}: {
   open: boolean; plans:boolean; accountId?: string; accountIds?: string[]; value: HistoryFilters; close(): void; apply(value: HistoryFilters): void;
 }) {
+  const { api } = useTradingEnvironment();
   const [draft, setDraft] = useState(value), [error, setError] = useState("");
   const [more,setMore]=useState(moreRanges.some(item=>item.value===value.range));
   const [symbols, setSymbols] = useState<string[]>([]);

@@ -10,6 +10,8 @@ WORKDIR /app
 COPY pyproject.toml requirements.lock ./
 RUN pip install --no-cache-dir -r requirements.lock
 COPY backend ./backend
+COPY adapters/mt4/agent/mock.py adapters/mt4/agent/journal.py adapters/mt4/agent/files.py ./adapters/mt4/agent/
+COPY scripts/oms_validate.py ./scripts/
 COPY migrations ./migrations
 COPY alembic.ini ./
 COPY scripts/volume_backfill.py ./scripts/volume_backfill.py

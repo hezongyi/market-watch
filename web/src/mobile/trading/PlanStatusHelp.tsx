@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../components/ui/collapsible";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -145,6 +146,7 @@ export function PlanHelpButton({ account }: { account?: Account }) {
 }
 
 export function useStatusExplanation({ plan, replay, cached }: { plan: Plan; replay?: PlanHistory; cached?: boolean }) {
+  const { now: businessNow } = useTradingEnvironment();
   const [open, setOpen] = useState(false);
   const [focus, setFocus] = useState<StatusKey>();
   const pending = useRef<StatusKey | undefined>(undefined);
@@ -160,7 +162,7 @@ export function useStatusExplanation({ plan, replay, cached }: { plan: Plan; rep
   const holding = w && w.positions > 0;
   const readOnly = w?.controls_enabled === false;
   const primary = w?.actions?.find((a) => a.action === w.primary_action);
-  const expiredChange = revision && (plan.spec.entry_deadline ?? draftDeadline(plan)) <= Date.now();
+  const expiredChange = revision && draftDeadline(plan) <= businessNow();
   const advice =
     key === "unknown" || key === "positionConflict" || key === "reconcile"
       ? action

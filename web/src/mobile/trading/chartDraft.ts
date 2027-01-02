@@ -1,5 +1,6 @@
+import {api as defaultApi} from "../../api";
 import { acceptsPick, tickPrice, validBars } from "./chartData";
-import { readBars } from "./planBars";
+import { readBarsWith } from "./planBars";
 import type { PlanBar } from "./PlanCandleChart";
 import type { Account, CaptureSource, ExitLinePoint } from "./trading";
 
@@ -52,6 +53,7 @@ export async function verifyChartIntent(
   account: Account,
   d: ChartIntent,
   signal: AbortSignal,
+  readBars = readBarsWith.bind(null, defaultApi),
 ): Promise<ChartPreset> {
   const instrument = contractFor(account, d.source, d.symbol, d.basis);
   if (

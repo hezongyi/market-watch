@@ -1,9 +1,11 @@
+import { useTradingEnvironment } from "./environment";
+import {useTradingSnapshot} from "./tradingSnapshots";
 import {historyLabel} from "./planStatus";
 import {useEffect, useRef, useState} from "react";
 import type { ReplayPosition } from "./PlanReplay";
 import { ChevronRight, Layers, LoaderCircle } from "lucide-react";
 import {Button} from "../components/ui/button";
-import {api, errorMessage} from "../../api";
+import {errorMessage} from "../../api";
 import {brokerDay, money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
 
@@ -24,7 +26,8 @@ function dateLabel(value?:string|null) {
 }
 
 export default function PlanHistoryPanel({surface,account,filters,active,online,refresh,openPlan}:{surface:React.RefObject<HTMLDivElement|null>;account:Account;filters:HistoryFilters;active:boolean;online:boolean;refresh:number;openPlan(id:string, record?:PlanHistory):void}) {
-  const [result,setResult]=useState<Result>();
+  const { api } = useTradingEnvironment();
+  const [loadedResult,setResult]=useState<Result>();
   const [loading,setLoading]=useState(false),[error,setError]=useState("");
   const [cursor,setCursor]=useState(0),[retry,setRetry]=useState(0);
   const completed=useRef("");
@@ -37,6 +40,8 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
   if(outcome)serial.set("outcome",outcome);
   if(includeVoided) serial.set("include_voided","true");
   const scope=serial.toString();
+  const resource="/trading/history/plans?"+scope;
+  const {value:cached,store}=useTradingSnapshot<Result>(resource);
   const sentinel=useRef<HTMLDivElement>(null);
   const lastScope=useRef(scope);
   useEffect(()=>{
@@ -55,9 +60,10 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
     const requestCursor=cursor;
     const controller=new AbortController();setLoading(true);setError("");
     const params=new URLSearchParams(serial);params.set("cursor",String(requestCursor));
-    void api<Result>("/trading/history/plans?"+params,undefined,controller.signal).then(page=>{
+    void store!.request("/trading/history/plans?"+params,signal=>api<Result>("/trading/history/plans?"+params,undefined,signal)).then(page=>{
       if(controller.signal.aborted)return;
       if(page.next_cursor!=null && page.next_cursor<=requestCursor) throw new Error("分页位置未更新，请重试");
+      if(!requestCursor)store!.put(resource,page);
       completed.current=key;
       setResult(old=>{
         const byId=new Map((requestCursor?old?.items:[])?.map(item=>[item.plan_id,item]));
@@ -68,7 +74,8 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
       .finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return()=>{controller.abort();setLoading(false);};
   },[active,online,refresh,account.id,scope,cursor,retry]);
-  const next=result?.next_cursor;
+  const result=(lastScope.current===scope?loadedResult:undefined)??cached;
+  const next=loadedResult?.next_cursor;
   useEffect(()=>{
     const root=surface.current, target=sentinel.current;
     if(!active || !online || loading || error || next==null || next<=cursor || !target || !root)return;
@@ -111,7 +118,7 @@ export default function PlanHistoryPanel({surface,account,filters,active,online,
         </strong><ChevronRight size={16} aria-hidden="true"/>
       </button>
     </article>)}
-    {loading&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
+    {loading&&!result?.items.length&&<div className="plan-history-loading"><LoaderCircle aria-label="正在读取计划历史"/></div>}
     {!!result?.items.length && result.next_cursor==null && <small className="history-end">已显示全部记录</small>}
     {next!=null && <div ref={sentinel} aria-hidden="true" style={{height:1}}/>}
   </section>;

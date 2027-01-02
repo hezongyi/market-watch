@@ -1,3 +1,4 @@
+import {useTradingEnvironment} from "./environment";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
@@ -10,7 +11,7 @@ import {
   PenLine,
   RotateCcw,
 } from "lucide-react";
-import { api, errorMessage } from "../../api";
+import { errorMessage } from "../../api";
 import { MobileFullPage, MobileConfirm } from "../WatchOverlays";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -132,6 +133,7 @@ function Step({ delta, move, disabled }: { delta: -1 | 1; move(n: number): void;
 
 type Verification = { value: string; latest: number; count: number; revision_id: string; timeframe: string };
 async function verify(
+  api:typeof import("../../api").api,
   p: TrendProps,
   frame: string,
   points: Point[],
@@ -176,6 +178,7 @@ async function verify(
 }
 
 export default function TrendLineEditor(props: TrendProps & { close(): void }) {
+  const {api}=useTradingEnvironment();
   const { accountId, identity, symbol, side, candle, frames = ["H4", "D1"], tick = "", snapshot } = props;
   const key = JSON.stringify([
     accountId,
@@ -313,7 +316,7 @@ export default function TrendLineEditor(props: TrendProps & { close(): void }) {
     if (apply) setSubmitting(true);
     setProblem("");
     try {
-      await verify(props, frame, points, rows, line, controller.signal);
+      await verify(api,props, frame, points, rows, line, controller.signal);
       const latest = current.current;
       if (
         controller.signal.aborted ||

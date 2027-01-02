@@ -61,7 +61,7 @@ def test_real_old_head_upgrade_preserves_preferences_and_notifications(monkeypat
             assert db.get(AdvancedPreference, "migration-watch").revision == 4
             assert (
                 db.scalar(text("SELECT version_num FROM alembic_version"))
-                == "bk70_oms_workflow"
+                == "bk72_oms_validation"
             )
             assert db.scalar(text("SELECT count(*) FROM briefing_plans")) == 0, (
                 "Never enable daily sends on upgrade"

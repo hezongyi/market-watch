@@ -207,6 +207,9 @@ until the evidence agrees. Chart period selection has no effect on the execution
 `trading_preview_plan` 返回候选 `digest`、生效版 `approved_version`、持仓结构与管理代次、`steps`、`removed`、`immediate`、`issues`。可复验时返回 `review_digest`。只允许在登录手机会话通过 CSRF 校验后调用 `POST /api/trading/plans/{plan_id}/apply`。请求携带相同的 `plan_id`、`account_id`、`version`、`approved_version`、`digest`、`review_digest` 和 `idempotency_key`。同一请求重试取回原结果。版本过期或持仓、管理关系、即时动作变更时重新预览并交由用户确认。
 
 成交后可追加到价或 R 保护、减仓和退出。单仓换版要求唯一的原成交、可核实的初始保护和有效管理权。原始入场不会再次发送。捕捉计划仍沿用独立的成交柱保护逻辑。MCP 无批准工具。
+值守模式下，模拟账户原有的单票已成交 V2 计划可在原规则末尾追加正 R 倍数触发的保本、按原仓比例减仓和全部余仓退出。可保留管理期限，或在保留入场截止时间的同时改为管理至全部平仓。保存和应用均核对原成交链和管理权。保本最多一条。未批准的修改不影响原版执行。
+
+模拟账户已成交单仓的普通价格或 R 条件保护、平仓以及值守持仓的纯保本调整，在账户、持仓、合约等核验通过但交易报价暂不可用时，可以先批准规则。审阅返回 `deferred_levels` 列出等待行情的步骤，旧报价不产生即时动作。重新审阅时若执行影响变化，旧摘要失效。值守恢复时按当时可交易行情判断，可能立即触发，不补做休市期间的历史触价。直接修改券商止盈、市价操作和实盘不适用。模拟趋势挂单在确认休市且投影、预算、交易许可等均可核实时返回 `deferred_entry`，批准后开市重新核验再挂单。
 
 ### 市价组合计划
 
@@ -296,6 +299,9 @@ consume another ladder step.
 
 ### v2.5 值守摘要与控制边界
 
+- 挂单和持仓管理遇可自动恢复的行情、连接或检查中断时保持 watching。三分钟后进入 reconnecting 并按配置告警，单纯超时不转 processing。QUOTE_STALE 表示等待行情，只有明确的休市证据才显示 MARKET_CLOSED。休市可暂缓纯报价中断告警，恢复连接本身不证明规则已重新评估。
+- 未知回执、持仓冲突、保护失败或需要人工核对的中断仍优先处理。展示分组不改变批准版本、执行许可、报价时效和交易规则。
+
 - 使用 `trading_plan_summary` 按账户读取三组计数及计划摘要。续页原样传回 cursor，遇 CURSOR_CHANGED 从首屏重读。workflow 中的生效版、候选版、未决指令、余量和检查时间只用于解释，不构成授权。未知保护数量为 null。
 - `trading_plan_history` 默认排除作废，传 include_voided=true 可查看。ended 表示计划生命周期结束，last_close_at 表示关联成交最近平仓时刻。多计划引用同一成交时使用顶层净额和 realized_count，不相加各卡片金额。
 - 组合批准启动、动态入场启动及新增值守控制仅在手机操作。MCP 不接收手机审阅凭证。执行结果未知时通过原 command_id 查询，不补发开仓。旧控制请求不能重新激活已转交或已解除的计划。
@@ -321,3 +327,16 @@ consume another ladder step.
 仅触价首仓的整组全平退出步骤可显式设置 `cancel_entry_remainder: true`，需要 `close_remaining`、`selected_positions` 及指向同一首仓的 trigger、targets 和 position_step。默认保留首仓余单。用户撤单和获批联动均须等券商核实，不能用请求已登记表示已撤。
 
 `ALERTS_OMS_TICKET_TERMS` 是按账户 ID 索引的 JSON 对象。可设置 `order_limit`（委托及持仓总数）、`managed_limit`（管理容量）和 `minimum_fee`（按品种指定的每票最低往返佣金，账户币种）。依据券商条款在 API、网关与 worker 一致配置。未设置时仅按系统容量和可观测佣金核算，无法证明券商未公布的限额或最低费。明确拒单后应核实原票。
+
+## 隔离开发模拟 · MW-v2.15.0 R4
+
+只有显式打开 `ALERTS_OMS_DEVELOPMENT_SIMULATION` 的开发环境可用。手机沿用登录及 CSRF。Agent 需要 `trading:validate` 和 `ALERTS_OMS_SIMULATION_AGENTS` 中的明确授权。该范围不包含正式交易读写、外发或批准权。仅在拥有的会话或所有者明确共享的会话中操作。关闭开关或撤销权限后，历史请求重试也会被拒绝。
+
+MCP `trading_simulation` 与 `POST /api/trading/simulations` 共用以下契约。创建示例为 `{"action":"create","version":0,"idempotency_key":"demo-one","params":{"sample":"sell"}}`。样例可选 empty、buy、sell。使用返回的 session_id、account_id、version 和新 idempotency_key 发起后续操作。账户号必须等于 sim- 加当前会话号，禁止带 MT4 信息。
+
+- inspect 返回虚拟 UTC 毫秒时间、状态、版本、OMS 投影和可见 K 线。读取后按新版本操作，发生冲突时先重取，禁止盲重发。
+- advance 的 unit 为 up、down、bar、day 或 week。quote 提供 EURUSD 的 bid、ask 小数字符串。target 提供当前 ticket 及 entry、protect、sl 或 tp。报价路径记录在 trace，实际指令在 actions。
+- save、preview、activate、apply、control 使用现有 OMS 请求体去掉 account_id，在 params 内传递。模拟授权只对隔离副本有效。
+- pause、resume、end 不带参数。share 的 agent 指定一个已授权 Agent 或 mobile，省略 agent 取消共享。结束后仅保留结果，重做另建会话。
+
+现阶段不支持向虚拟账户导入真实指令或 MT4 凭据。客户端断线后先 inspect 检查版本，再按相同参数及原幂等键查询操作结果。

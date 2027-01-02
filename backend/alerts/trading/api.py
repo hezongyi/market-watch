@@ -140,6 +140,10 @@ def router(authenticated):
                                scale_v1=request.headers.get("X-OMS-Scale") == "1")
 
     routes = APIRouter(prefix="/api/trading", dependencies=[Depends(authenticated)])
+    from ..simulation.sessions import mount
+    mount(routes)
+    from ..simulation import jobs
+    jobs.mount(routes)
 
     @routes.get("/accounts/summary")
     def summary(response: Response, ctx=Depends(mobile_context)):

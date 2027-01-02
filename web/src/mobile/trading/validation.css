@@ -1,0 +1,73 @@
+.oms-validation {
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.oms-validation small {
+  display: block;
+  font-size: 12px;
+  opacity: 0.76;
+}
+.oms-validation button:not([class]),
+.oms-validation details {
+  color: inherit;
+  background: none;
+  text-align: left;
+  font: inherit;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding: 9px 0;
+}
+.oms-validation p {
+  margin: 4px 0;
+}
+.oms-validation,
+.oms-validation section {
+  min-width: 0;
+}
+.validation-plot {
+  position: relative;
+  height: 230px;
+  margin: 10px 0;
+  overflow: hidden;
+}
+.validation-plot .trade-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.oms-validation input[type="range"] {
+  width: 100%;
+  margin: 5px 0;
+}
+.oms-validation select {
+  margin: 8px 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 5px;
+}
+.validation-range {
+  display: grid;
+  gap: 10px;
+}
+.validation-range label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.validation-range input {
+  min-width: 0;
+  max-width: 76%;
+  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  padding: 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}

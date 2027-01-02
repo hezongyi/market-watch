@@ -1,9 +1,11 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useTradingEnvironment } from "./environment";
+import {useTradingRead} from "./tradingSnapshots";
+import { useId, useMemo, useState } from "react";
 import { Check, ChevronDown, Info } from "lucide-react";
 import MobileSheet from "../MobileSheet";
 import { logTradingReadFailure, clearTradingReadFailure } from "./trading";
 import { displayTime } from "../displayTime";
-import { trading, type EquityDay, type EquityHistory, type EquityPeriod, type TradingSession } from "./trading";
+import { type EquityDay, type EquityHistory, type EquityPeriod, type TradingSession } from "./trading";
 
 const DAY = 86_400_000;
 const shortDay = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", timeZone: "UTC" });
@@ -139,28 +141,19 @@ function Plot({ data, currency, active }: { data: Point[]; currency: string; act
 export default function EquityChart({ session, accountId, accountIds, currency, active, year, hour, complete, refresh, stale=false, archived=false }: {
   archived?:boolean; stale?:boolean; session: TradingSession; accountId: string; accountIds?: string[]; currency: string; active: boolean; year: number; hour: number; complete: boolean; refresh: number;
 }) {
+  const { trading } = useTradingEnvironment();
   const [period, setPeriod] = useState<EquityPeriod>("6m"), [chosenYear, setYear] = useState(year);
   const [legendOpen, setLegendOpen] = useState(false);
   const [yearsOpen, setYearsOpen] = useState(false);
   const accountIdsKey=accountIds?.join(",")??"";
-  const cacheKey = JSON.stringify([accountIdsKey || accountId, period, period === "year" ? chosenYear : null]);
-  const [, updated] = useState(0);
-  const result = session.histories.get(cacheKey);
-  const [historyYears, setHistoryYears] = useState<number[]>([]);
-  const years = [...historyYears].sort((a, b) => b - a);
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    void trading.history(accountId, period, chosenYear, controller.signal, accountIdsKey ? accountIdsKey.split(",") : undefined).then(data => {
-      if (controller.signal.aborted) return;
-      session.histories.set(cacheKey, data);
-      updated(n => n + 1);
-      setHistoryYears(data.years);
-      if (archived && period!=="year" && data.years.length && !data.years.includes(chosenYear)) setYear(data.years[0]);
+  const cacheKey=JSON.stringify(["equity",accountIds??accountId,period,chosenYear]);
+  const {value:result}=useTradingRead(cacheKey,active,[hour,complete,refresh].join(":"),
+    signal=>trading.history(accountId,period,chosenYear,signal,accountIdsKey?accountIdsKey.split(","):undefined),
+    e=>logTradingReadFailure("equity history",e),data=>{
+      if(archived&&period!=="year"&&data.years.length&&!data.years.includes(chosenYear))setYear(data.years[0]);
       clearTradingReadFailure("equity history");
-    }).catch(e => { if (!controller.signal.aborted) logTradingReadFailure("equity history", e); });
-    return () => controller.abort();
-  }, [active, session, cacheKey, accountId, accountIdsKey, period, chosenYear, hour, complete, refresh]);
+    });
+  const years=[...(result?.years??[])].sort((a,b)=>b-a);
   const data = useMemo(() => points(result), [result]);
   const labels = { "30": "30天", "3m": "3月", "6m": "6月", year: "年度" };
   return <section className="equity-history" aria-label="权益趋势" data-stale={!archived && stale || undefined}>

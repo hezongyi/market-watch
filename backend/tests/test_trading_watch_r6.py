@@ -158,6 +158,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
     monkeypatch.setattr(entry_signal, "verify_source", lambda *a: {"bid": "1.10000"})
     line = {"price": "1.10200" if buy else "1.09800", "reference_end": 1}
     monkeypatch.setattr(trend_pending, "projection", lambda *a: line.copy())
+    broker.broker_time = "2026.12.31 10:00:00"  # Native timestamp required for history matching.
     body = trend("buy_stop" if buy else "sell_stop")
     first = body["steps"][0]
     first["condition"]["signal"]["timeframe"] = frame
@@ -194,6 +195,11 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         stamp = quote["observed_at"]
         quote["observed_at"] -= 60000
         assert "REVIEW_CHANGED" in workflow_actions.preview(db, acct, row, ctx)["issues"]
+        with monkeypatch.context() as closure:
+            closure.setattr("alerts.trading.entry_session.closed", lambda *a: True)
+            waiting = workflow_actions.preview(db, acct, row, ctx)
+            assert not waiting["issues"] and waiting["deferred_entry"]
+            assert "MARKET_CLOSED" in waiting["waiting"] and not waiting["immediate"]
         quote["observed_at"] = stamp
         line["reference_end"] = 2
         with pytest.raises(CapabilityError, match="重新审阅"):
@@ -201,7 +207,18 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         with pytest.raises(CapabilityError, match="重新审阅"):
             entry_preparation.approve(db, acct, schemas.ApprovePlan(**request), ctx=ctx)
         assert not db.query(m.Command).count()
-        workflow_actions.start(db, acct, preview(), ctx)
+        if frame == "H4" and not amendment:
+            with monkeypatch.context() as closure:
+                closure.setattr("alerts.trading.entry_session.closed", lambda *a: True)
+                quote["observed_at"] -= 60000
+                workflow_actions.start(db, acct, preview(), ctx)
+                from alerts.trading import management
+                management.tick(db, acct)
+                assert not db.query(m.Command).count()
+                acct.snapshot = {**acct.snapshot, "quotes": {**acct.snapshot["quotes"],
+                    "EURUSD": {**quote, "observed_at": stamp}}}
+        else:
+            workflow_actions.start(db, acct, preview(), ctx)
     for expected in ("0.01", "0.02", "0.02"):
         tick(database, account_id)
         command, _ = roundtrip(database, account_id, broker)
@@ -221,6 +238,25 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
             assert sum(e.payload.get("reason") == reason for e in db.query(m.Event)) == 1
             assert service.watch_health(db, acct)["notifications"]
     verify_notice("touch_placed")
+    # S01: keep one signed group through two bar projections and broker history.
+    lifecycle = frame == "H1" and be and tp and not amendment
+    if lifecycle:
+        tickets = {o["ticket"] for o in broker.snapshot()["orders"]}
+        line.update(price="1.10210" if buy else "1.09790", reference_end=3)
+        changed = set()
+        for _ in tickets:
+            tick(database, account_id)
+            cmd, _ = roundtrip(database, account_id, broker)
+            assert cmd["payload"]["action"] == "modify"
+            changed.add(cmd["payload"]["ticket"])
+        assert changed == tickets
+        assert all(o["open_price"] == line["price"] and o["sl"] == first["intent"]["sl"]
+                   and o["tp"] == first["intent"]["tp"] for o in broker.snapshot()["orders"])
+        line["reference_end"] = 4
+        tick(database, account_id)
+        with database.begin() as db:
+            assert db.query(m.Command).count() == 6
+            assert workflow.read(db, service.account(db, account_id))[0]["workflow"]["watch_grant"]
     if amendment == "pending":
         from copy import deepcopy
 
@@ -268,7 +304,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
     with database.begin() as db:
         wf = workflow.read(db, service.account(db, account_id))[0]["workflow"]
         assert sorted(o["status"] for o in wf["watch_orders"]) == ["pending", "pending", "position"]
-        assert db.query(m.Command).count() == 3
+        assert db.query(m.Command).count() == (6 if lifecycle else 3)
     if amendment == "partial":
         from alerts.trading import bridge
         from test_trading_handoff import prepare
@@ -431,8 +467,38 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         assert all(float(o.get("tp") or 0) == float(first["intent"].get("tp") or 0)
                    for o in broker.snapshot()["orders"])
         with database.begin() as db:
-            assert db.query(m.Command).count() == 6
+            assert db.query(m.Command).count() == (9 if lifecycle else 6)
         verify_notice("break_even")
+        if lifecycle:
+            verify_history_exit(database, account_id, broker, request["plan_id"], tickets)
+
+
+def verify_history_exit(database, account_id, broker, pid, tickets):
+    """Replay broker-side TP history, including repeated checks after the final exit."""
+    from alerts.trading import bridge
+
+    from adapters.mt4.agent.journal import canonical
+
+    for remaining in (2, 1, 0):
+        snap = broker.snapshot()
+        order = snap["orders"].pop()
+        snap["history"].append(dict(order, status="closed", close_price=order["tp"],
+                                    close_time="2026.12.31 18:00:00"))
+        with broker.db:
+            broker.db.execute("UPDATE facts SET body=? WHERE key='snapshot'", (canonical(snap),))
+        with database.begin() as db:
+            acct = service.account(db, account_id)
+            bridge.sync(db, acct, 1, schemas.Snapshot.model_validate(dict(snap, sequence=acct.sequence+1)))
+        for _ in range(2):
+            tick(database, account_id)
+        with database.begin() as db:
+            w = workflow.read(db, service.account(db, account_id), pid)[0]["workflow"]
+            assert w["positions"] == remaining and not w["pending"] and not w["in_flight"]
+            assert w["group"] == ("watching" if remaining else "ended"), w
+            assert db.query(m.Event).filter_by(plan_id=pid, kind="plan_completed").count() == int(not remaining)
+            assert db.query(m.Command).count() == 9
+    assert w["outcome_code"] == "closed"
+    assert {o["ticket"] for o in broker.snapshot()["history"]} == tickets
 
 
 def test_partial_ticket_is_not_full_fill(monkeypatch):

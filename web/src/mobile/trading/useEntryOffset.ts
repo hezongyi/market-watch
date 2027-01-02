@@ -1,11 +1,12 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
-import { api } from "../../api";
 import { errorMessage } from "../../api";
 
 type Result = { atr?: string; end?: number; pending?: boolean; message?: string };
 
 export function useEntryOffset(enabled: boolean, account: string, symbol: string,
   revision: string | undefined, timeframe: string, period: number, lastBar?: number) {
+  const { api } = useTradingEnvironment();
   const valid = enabled && revision && Number.isInteger(period) && period >= 2 && period <= 200;
   const key = valid ? JSON.stringify([account, symbol, revision, timeframe, period, lastBar]) : "";
   const [state, setState] = useState<Result & { key: string }>();

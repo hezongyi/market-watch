@@ -1,6 +1,7 @@
+import { useTradingEnvironment } from "./environment";
+import {useTradingRead} from "./tradingSnapshots";
 import {useEffect, useState} from "react";
 import {Info} from "lucide-react";
-import {api} from "../../api";
 import MobileSheet from "../MobileSheet";
 import MobileSelect from "../MobileSelect";
 import {clearTradingReadFailure, logTradingReadFailure} from "./trading";
@@ -12,34 +13,27 @@ export type MonthlySelection = {year:number; month:number; mode:"equity"|"realiz
 type Month = {month:number; future:boolean; equity:string|null; realized:string|null; estimated:boolean;
   reason:string|null; source_pl:boolean; count:number; unknown_count:number; as_of:number|null};
 type Data = {year:number; years:number[]; currency:string; time_basis:string; as_of:number; months:Month[]};
-// Session-local display cache: account/year isolation, never mix account totals on refresh.
-const cache = new Map<string,Data>();
 function savedYear(accountId:string) {try {const n=Number(localStorage.getItem("mw-monthly-year:"+accountId));return n>=1900&&n<=9998?n:undefined;}catch{return undefined;}}
 const signed=(value:string)=>{const n=pnlUnits(value);return (n!=null&&n>0n?"+":"")+money(value);};
 
 export default function MonthlyPnl({accountId, accountIds, archived=false, currency, active, refresh, hour, select}:{
   accountId:string; accountIds?:string[]; archived?:boolean; currency:string; active:boolean; refresh:number; hour:number; select(value:MonthlySelection):void;
 }) {
+  const { api, now: businessNow } = useTradingEnvironment();
   const [year,setYear]=useState<number|undefined>(()=>savedYear(accountIds ? "archive-all" : accountId));
   const [mode,setMode]=useState<"equity"|"realized">(archived ? "realized" : "equity"), [showInfo,setShowInfo]=useState(false);
-  const [,redraw]=useState(0);
+
   const scopeKey=accountIds?.join(",")??accountId;
   const scopeIds=accountIds?.length?scopeKey.split(","):undefined;
-  const key=scopeKey+":"+(year??"default"), result=cache.get(key);
+
   useEffect(()=>{setYear(savedYear(accountIds?"archive-all":accountId));},[scopeKey]);
   useEffect(()=>{setMode(archived?"realized":"equity");},[archived,accountId]);
-  useEffect(()=>{
-    if(!active)return;
-    const controller=new AbortController();
-    const q=new URLSearchParams({account_id:scopeIds?.[0]??accountId});if(year)q.set("year",String(year));
-    scopeIds?.forEach(id=>q.append("account_ids",id));
-    void api<Data>("/trading/equity/monthly?"+q,undefined,controller.signal).then(data=>{
-      if(controller.signal.aborted)return;
-      cache.set(key,data);cache.set(scopeKey+":"+data.year,data);redraw(n=>n+1);
-      clearTradingReadFailure("monthly PnL");
-    }).catch(e=>{if(!controller.signal.aborted)logTradingReadFailure("monthly PnL",e);});
-    return()=>controller.abort();
-  },[active,accountId,scopeKey,year,key,refresh,hour]);
+  const q=new URLSearchParams({account_id:scopeIds?.[0]??accountId});
+  if(year)q.set("year",String(year));
+  scopeIds?.forEach(id=>q.append("account_ids",id));
+  const path="/trading/equity/monthly?"+q;
+  const {value:result}=useTradingRead(path,active,refresh+":"+hour,signal=>api<Data>(path,undefined,signal),
+    e=>logTradingReadFailure("monthly PnL",e),()=>clearTradingReadFailure("monthly PnL"));
   const months=result?.months??[];
   const valid=months.filter(m=>!m.future&&m[mode]!=null);
   const total=valid.reduce((sum,m)=>sum+(pnlUnits(m[mode]??undefined)??0n),0n);
@@ -52,7 +46,7 @@ export default function MonthlyPnl({accountId, accountIds, archived=false, curre
     const rank=magnitudes.indexOf(Math.abs(value))+1;
     return Math.min(3,Math.ceil(rank*3/magnitudes.length));
   };
-  const current=new Date(result?.as_of??Date.now());
+  const current=new Date(result?.as_of??businessNow());
   const displayYear=result?.year??year??current.getUTCFullYear();
   const availableYears=[...new Set(result?.years??[])].sort((a,b)=>a-b);
   const latestAsOf=mode==="equity"?Math.max(...valid.map(m=>m.as_of??0),0):0;

@@ -176,7 +176,8 @@ def check_intent(account, payload, at, *, risk_limit, preview_only=False):
         check_change(account, intent, ticket, reference, rule, at)
         repair = (intent.action == "modify" and intent.price is None and intent.sl is not None and
                   (D(ticket["sl"]) <= 0 or (D(intent.sl) - D(ticket["sl"])) * (1 if buy else -1) > 0))
-        total = loss
+        from .money import frozen_exposure
+        total = loss + frozen_exposure()
         for row in snap["orders"]:
             if ticket and row["ticket"] == ticket["ticket"]:
                 continue

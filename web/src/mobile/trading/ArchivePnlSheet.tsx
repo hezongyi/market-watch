@@ -1,6 +1,8 @@
+import { useTradingEnvironment } from "./environment";
+import {useTradingRead} from "./tradingSnapshots";
 import { PnlTiles, PnlTotals, useDistributionView } from "./PnlDistribution";
-import { useEffect, useState } from "react";
-import { api, errorMessage } from "../../api";
+import { useState } from "react";
+import { errorMessage } from "../../api";
 import MobileSheet from "../MobileSheet";
 import { Button } from "../components/ui/button";
 import { rangeLabel, historyQuery, type HistoryFilters } from "./ArchiveFilters";
@@ -47,37 +49,16 @@ export default function ArchivePnlSheet({
   changeGroup(): void;
   plans: boolean;
 }) {
-  const [result, setResult] = useState<{ serial: string; summary: Summary }>();
-  const [loading, setLoading] = useState(false),
-    [error, setError] = useState(""),
-    [retry, setRetry] = useState(0);
+  const { api } = useTradingEnvironment();
+  const [retry, setRetry] = useState(0);
   const {area,help,actions}=useDistributionView(preference);
   const query = historyQuery(filters);
   query.set("account_id", account.archive_account_ids?.[0] ?? account.id);
   account.archive_account_ids?.forEach(id=>query.append("account_ids",id));
   const serial = query.toString();
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    setLoading(true);
-    setError("");
-    void api<Summary>(
-      "/trading/archive/pnl?" + serial,
-      undefined,
-      controller.signal,
-    )
-      .then((summary) => {
-        if (!controller.signal.aborted) setResult({ serial, summary });
-      })
-      .catch((reason) => {
-        if (!controller.signal.aborted) setError(errorMessage(reason));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [open, serial, retry]);
-  const data = result?.serial === serial ? result.summary : undefined;
+  const path="/trading/archive/pnl?"+serial;
+  const {value:data,loading,error:problem}=useTradingRead(path,open,String(retry),signal=>api<Summary>(path,undefined,signal),()=>{});
+  const error=problem?errorMessage(problem):"";
   const groups = data?.eligible ? (data.items ?? []) : [];
   const range = rangeLabel(filters);
   const kind =

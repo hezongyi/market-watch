@@ -288,6 +288,8 @@ export default function MorePage({
             <Setting icon={<ArrowDownToLine />} label="检查更新"
               value={updateBusy ? (shell.appUpdate?.status === "downloading" ? "下载中" : "检查中") : shell.update ? "有网页更新" : undefined}
               onClick={() => { setUpdateError(""); setPanel("update"); }} />
+            <Setting icon={<CandlestickChart/>} label="历史复盘" value="交易工具" onClick={()=>window.location.assign("/m/practice")} />
+            {health?.oms_development_simulation && <Setting icon={<CandlestickChart/>} label="闭市模拟" value="开发工具" onClick={()=>window.location.assign("/m/simulation")} />}
             <Setting icon={<Info />} label="关于守望" onClick={() => setPanel("about")} />
           </div>
         </section>

@@ -1,3 +1,5 @@
+import { useTradingEnvironment } from "./environment";
+import {useTradingSnapshot} from "./tradingSnapshots";
 import { LayoutTemplate } from "lucide-react";
 import { EntryGroup, EntryRow, EntrySectionHead } from "./EntryRows";
 import { TemplateChoices, TemplateEditor } from "./TemplateLibrary";
@@ -8,12 +10,15 @@ import { errorMessage } from "../../api";
 import MobileSelect from "../MobileSelect";
 import { Button } from "../components/ui/button";
 import type { Rule } from "./PositionRules";
-import { trading, type Plan, type Recipe } from "./trading";
+import { type Plan, type Recipe } from "./trading";
 
 type Props = {accountId:string; disabled:boolean; plan?:Plan; marketSide?:string;
   targets?:{value:string;label:string}[];
   apply?(item:Recipe,rules:Rule[],scale?:ScaleIn,binding?:RecipeBinding):void};
 export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,targets}:Props) {
+  const { trading } = useTradingEnvironment();
+  const key="templates:"+accountId;
+  const {store,value:preview}=useTradingSnapshot<Recipe[]>(key);
   const [items,setItems] = useState<Recipe[]>();
   const [cursor,setCursor] = useState<number|null>(null);
   const [busy,setBusy] = useState(false);
@@ -29,7 +34,9 @@ export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,
     finally { setBusy(false); }
   }
   async function load(offset=0) {
-    const page = await trading.templates(accountId,offset);
+    const loadPage=()=>trading.templates(accountId,offset);
+    const page=await (store?.request(key+":"+offset,loadPage)??loadPage());
+    if(!offset&&page.next_cursor==null)store?.put(key,page.items);
     setItems(old=>offset ? [...old??[],...page.items] : page.items);
     setCursor(page.next_cursor);
   }
@@ -52,7 +59,7 @@ export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,
   function close(){setSelected("");setItems(undefined);setBinding(undefined);setCursor(null);}
   const target=binding?.item;
   return <div className="plan-templates">
-    {!items ? <EntryGroup><EntryRow icon={LayoutTemplate} disabled={blocked} onClick={()=>void run(()=>load())} title=
+    {!items && busy && preview?.length ? <TemplateChoices items={preview} disabled select={()=>{}}/> : !items ? <EntryGroup><EntryRow icon={LayoutTemplate} disabled={blocked} onClick={()=>void run(()=>load())} title=
       {busy?"读取中…":plan?"保存或管理模板":"从我的模板添加"}/></EntryGroup> : plan ?
       <section className="template-library template-editor">
         <EntrySectionHead title="保存规则模板"/>
@@ -61,7 +68,7 @@ export default function PlanTemplates({accountId,disabled,plan,apply,marketSide,
           onChange={id=>{setSelected(id);setMessage("");}}/>
         <TemplateEditor key={selected} fixed={{accountId,plan}} item={current} online={!disabled} busy={busy} setBusy={setBusy}
           back={close} done={(saved,removed)=>{
-            close();
+            store?.remove(key);close();
             setMessage(removed?"模板已归档，现有计划保持不变":saved.name+" · v"+saved.version+" 已保存");
           }}/>
       </section> : <section className="template-library">

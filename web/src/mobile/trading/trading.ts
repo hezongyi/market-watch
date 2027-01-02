@@ -1,3 +1,4 @@
+import {TradingSnapshotStore} from "./tradingSnapshots";
 import { pendingSide } from "./opening";
 import { lastProfile, dropSnapshot, lastSnapshots, profileActive, readSnapshot, writeSnapshot, type Profile } from "../cache";
 import { api } from "../../api";
@@ -78,7 +79,7 @@ export type Spec = { entry_policy?:EntryPolicy; opening_policy_v3?:import("./ope
   external?:Record<string,{ticket:string;symbol:string;expected_order_hash:string;lots_basis:"adoption";risk_basis:string;original_sl?:string}>;
   takeover?:Record<string,{plan_id:string;version:number;generation:number}>;
   schema_version?: number; attached?: {ticket:string; symbol:string}; title: string; entry_deadline?: number | null; expires_at: number|null; management_end?:"fixed"|"until_flat"; max_account_risk_usd: string; notify_ntfy?: boolean; steps: Step[] };
-export type Command = { entry_progress?:EntryProgress; id: string; version?: number; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
+export type Command = { updated_at?:number; entry_progress?:EntryProgress; id: string; version?: number; step_id: string; state: string; result?: Record<string, unknown> | null; payload: Intent };
 export type ExitProgress = {ticket:string;state?:string;lots:string;close_lots?:string;confirmed?:boolean;command_id?:string};
 export type PortionReview = {step_id:string;command_id:string;plan_id:string;version:number;ticket:string;lots:string;price:string;deadline:number;
   max_spread:string;max_deviation:string;digest:string;number:number;reason:string;trigger:{observed_at:number}};
@@ -92,7 +93,7 @@ export type ManualImpact = {impact_digest?:string;manual_impacts?:{step_id:strin
 type EntrySummary = {text:string; basis:string; side:string; symbol:string; timeframe?:string|null; trigger:string; deadline?:number|null};
 type AllocationAmounts = { baseline:string; confirmed:string; pending:string; remaining:string; other_closed:string; verified:boolean };
 export type WatchOrder = Omit<Order,"expected_order_hash">;
-export type Workflow = { created_at?:number|null; interruption?:string|null;in_flight_lots?:string;watch_orders?:WatchOrder[];watch_verified_at?:number;watch_reliable?:boolean; minute_backlog?:{used:number;limit:number;checked_at:number}; touch_progress?:EntryProgress; touch_update?:{target?:{price?:string};evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
+export type Workflow = { created_at?:number|null; interruption?:string|null;in_flight_lots?:string;watch_orders?:WatchOrder[];watch_verified_at?:number;watch_reliable?:boolean; minute_backlog?:{used:number;limit:number;checked_at:number}; touch_progress?:EntryProgress; touch_update?:{latest_due_at?:number;failure_reason?:string|null;target?:{price?:string};evaluated_at?:number;next_due_at?:number;overdue_since?:number;last_confirmed_at?:number}; reconnecting?:boolean;
   withdrawal_reason?:string|null; transfer_targets?:string[]; outcome_code?:string|null; position_conflict?:boolean; managing?:boolean; active_version?:number|null;freshness?:"fresh"|"stale";
   quality?:{reason:string;message:string;requires_review:boolean;checked_at?:number|null;next_check?:number|null;bar_start?:number|null;repair?:string|null};
   actions?:{action:string;available:boolean;reason:string;resolution:string;target:string}[];
@@ -146,7 +147,7 @@ type DirectEntry = { remaining_slots?:number; fees?:Record<string,{minimum:strin
   daily_limit: number; used: number; remaining: number; reset_at?: number };
 export type TrendPending = {missed:"wait"|"end"|"chase"; max_chase_r?:string; window_minutes?:number;
   invalidation?:{price:string;direction:"above"|"below";confirmation:"touch"|"close";timeframe?:"H1"|"H4"|"D1"}};
-export type Account = {watch_v1?:boolean;watch_health?:{market?:{
+export type Account = {validation_guard?:string;sequence?:number;watch_v1?:boolean;watch_health?:{market?:{
   calendar:"current"|"limited"|"unavailable"|"unsupported";retry_at?:number|null;
   states:Record<string,{phase:string;until?:number|null}>
 };checked_at?:number;worker?:number|null;notifications:string};touch_entry_v1?:boolean;until_flat_available?:boolean; trend_pending?:{gtc?:{required:number;admitted:boolean;missing:string[];reason?:string|null};format:number;required:number;current:boolean;admitted?:boolean;missing:Record<string,string[]>;
@@ -246,6 +247,7 @@ export class TradingSession {
   }
 
   denyAccounts() {
+    this.snapshots.clear();
     this.cacheAllowed = false;
     this.accounts = [];
     this.preferred = "";
@@ -257,6 +259,7 @@ export class TradingSession {
   private readonly starting=new Map<string,StartRequest>();
 
   async approveAndStart(account_id:string,p:Plan,approval:Activation){
+    const api=this.transport, trading=this.client;
     const name="oms-start/"+JSON.stringify([account_id,p.id,p.version,p.digest]);
     const prior=this.starting.get(name) ?? (this.profile
       ? (await readSnapshot<StartRequest>(this.profile,name))?.value : undefined);
@@ -286,10 +289,12 @@ export class TradingSession {
       throw new Error("启动结果待核对，请再次点击以核对原请求");
     }
   }
-  constructor(readonly profile?: Profile) {}
+  readonly snapshots: TradingSnapshotStore;
+  constructor(readonly profile?: Profile, readonly transport=api, readonly client=trading) {this.snapshots=new TradingSnapshotStore(profile);}
   readonly readings = new Map<string, EquityReading>();
   readonly pendingAmendments = new Map<string, PendingAmendment>();
   readonly planDetails = new Map<string, Plan>();
+  readonly planSummaries = new WeakSet<Plan>();
 
   async recoverAmendment(key: string) {
     if (!this.profile || this.pendingAmendments.has(key)) return this.pendingAmendments.get(key);
@@ -328,7 +333,6 @@ export class TradingSession {
   selected = "";
   readAt?: number;
   readonly events = new Map<string, { items: TradingEvent[]; next_cursor: string | null }>();
-  readonly histories = new Map<string, EquityHistory>();
 
   async restoreAccounts(active:()=>boolean) {
     if (!this.profile || !this.cacheAllowed) return false;
@@ -350,7 +354,7 @@ export type PendingAmendment = {draft: Plan; review: AmendmentReview; key: strin
 
 // Store only the retry key. A changed review or control sequence is a different intent.
 type PlanRequest={account_id:string;plan_id?:string;idempotency_key:string;[key:string]:unknown};
-async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
+async function submitPlan<T=Plan>(path:string, body:PlanRequest):Promise<T>{
   const profile=await lastProfile(window.location.origin);
   if(!profile)throw Error("请先核对登录状态");
   // Relative terms belong to the intent. Client-generated deadline placeholders
@@ -404,7 +408,8 @@ async function planWrite<T=Plan>(path:string, body:PlanRequest):Promise<T>{
   return navigator.locks ? navigator.locks.request(name,send) : send();
 }
 
-export const trading = {
+export function createTrading(api: typeof import("../../api").api,planWrite:typeof submitPlan) {
+ return {
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal, accountIds?: string[]) => {
     const query = new URLSearchParams({ account_id: accountIds?.[0] ?? accountId, period, year: String(year), granularity: "day" });
     accountIds?.forEach(id => query.append("account_ids", id));
@@ -447,7 +452,7 @@ export const trading = {
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   openingContext:(account_id:string,symbol:string)=>api<import("./opening").OpeningContext>("/trading/opening-context",{account_id,symbol}),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {allocation?:string[];trend?:{line:string;offset:string;price:string;reference_end:number};fee_usd?:string;limiting_factor?:string;stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    api<{deferred_entry?:boolean;opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {allocation?:string[];trend?:{line:string;offset:string;price:string;reference_end:number};fee_usd?:string;limiting_factor?:string;stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string, review?: Activation) =>
     planWrite("/trading/approve-entry", {review_token:review?.token,review_expires:review?.expires,control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
@@ -471,6 +476,8 @@ export const trading = {
       `/trading/plans?account_id=${encodeURIComponent(account_id)}&plan_offset=${offset}`, undefined, signal),
   events: (account_id: string, signal?: AbortSignal, before?: string) => api<{ items: TradingEvent[]; next_cursor: string | null }>(`/trading/events?account_id=${encodeURIComponent(account_id)}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, signal),
 };
+}
+export const trading = createTrading(api,submitPlan);
 
 export type ReleaseReview = {
   version:number; digest:string; review_digest:string;
@@ -482,6 +489,7 @@ export type SplitBudget = { status:"estimated" | "awaiting_snapshot"; initial_ri
   account_risk_usd?:string; margin?:string; currency?:string };
 
 export type AmendmentReview = {
+  deferred_levels?:string[]; current_sl?:string;
   exit_queue?:{remaining_portions?:number|null;maximum:number;rules:{step_id:string;targets:number;ahead:number;commands:number;seconds:number;default_seconds:number;suggested_seconds:number;
     source:string;max_spread:string;max_deviation:string}[]};
   group_external?:boolean;
@@ -498,15 +506,15 @@ export type AmendmentReview = {
 };
 
 // Keep the exact reviewed payload for retries after a lost approval response.
-export async function confirmInitial(accountId:string, plan:Plan, key:string, reviews:Record<string,string>) {
+export async function confirmInitial(accountId:string, plan:Plan, key:string, reviews:Record<string,string>,client=trading) {
   const id=JSON.stringify([accountId,plan.id,plan.version,plan.digest,key]);
   if(!reviews[id]){
-    const review=await trading.review(accountId,plan.id);
+    const review=await client.review(accountId,plan.id);
     const entry=plan.spec.steps[0];
     if(review.issues.length || !review.review_digest || review.digest!==plan.digest ||
        entry?.module!=="entry" || review.immediate.length!==1 || review.immediate[0]!==entry.id)
       throw new Error(review.issues.join("、")||"计划已更新，请重新审阅入场");
     reviews[id]=review.review_digest;
   }
-  return trading.apply(accountId,plan,reviews[id],key,true);
+  return client.apply(accountId,plan,reviews[id],key,true);
 }

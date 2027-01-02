@@ -377,7 +377,7 @@ def test_predecessor_migration_preserves_market_and_is_repeatable(pg):
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with engine.connect() as connection:
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk70_oms_workflow"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "bk72_oms_validation"
         assert connection.scalar(text("SELECT value FROM preferences WHERE key='trading-fixture-kept'")) == {"kept": True}
         plan = connection.execute(text("SELECT enabled, next_run_at, revision FROM briefing_plans WHERE id='daily-morning'")).one()
         assert tuple(plan) == (False, None, 5)
@@ -683,7 +683,7 @@ def test_account_scoped_evidence_after_bk68(pg):
         db.add(m.ArchiveOrder(id="arch",account_id="b",ticket="1",kind="closed",symbol="EURUSD",facts={}))
     command.upgrade(cfg,"head")
     with engine.connect() as conn:
-        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "bk70_oms_workflow"
+        assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "bk72_oms_validation"
     for field,model in [
         ("fk_position_orders_command_account",m.PositionOrder(account_id="a",position_id="p",command_id="cmd",
             ticket="1",symbol="EURUSD",facts={})),
@@ -1350,3 +1350,105 @@ def test_mt4_locks_account_live_rows_before_first_publication(pg, monkeypatch):
     with factory.begin() as db:
         mt.publish_all(db, "a")
     assert sorted(seen) == sorted(keys[:2])
+
+
+def test_validation_slot_and_expiry_do_not_change_trading(pg):
+    from alerts.simulation.retention import TRACE_TTL, collect
+    from alerts.storage import now_ms
+    from sqlalchemy.exc import IntegrityError
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    def queued(key):
+        return m.Validation(owner="reader", account_id="synthetic", request_key=key,
+                            intent="demo", mode="quick", status="queued",
+                            frozen={"private": True}, report={"cases": [{"evidence": [1]}]})
+    with factory.begin() as db:
+        first = queued("a")
+        db.add(first)
+    with pytest.raises(IntegrityError), factory.begin() as db:
+        db.add(queued("b"))
+    with factory.begin() as db:
+        db.get(m.Validation, first.id).status = "completed"
+    with factory.begin() as db:
+        db.add(queued("c"))
+        collect(db, now_ms()+TRACE_TTL+1)
+    with factory.begin() as db:
+        old = db.get(m.Validation, first.id)
+        assert old.report["trace_expired"] and not old.frozen
+        assert db.query(m.Validation).filter_by(status="queued").one().frozen
+        assert not db.query(m.Command).count()
+
+
+def test_history_review_freezes_only_observed_events_and_never_dispatches(pg, monkeypatch):
+    from alerts.simulation import jobs
+    from alerts.simulation.history import Replay
+    from alerts.storage import now_ms
+
+    engine, factory = pg
+    account, query = seed(engine, factory)
+    monkeypatch.setattr(jobs, "transaction", factory.begin)
+    monkeypatch.setattr(jobs.POOL, "submit", lambda fn, ident: fn(ident))
+    end = now_ms()
+    with factory.begin() as db:
+        db.add(m.Grant(agent_id=jobs.MOBILE.agent_id, account_id=account))
+        for at, payload in ((end-40, ["invalid"]), (end-30, {"order": ["invalid"]}),
+                            (end-20, {"code": "INVALID_STOPS", "token": "private"}),
+                            (end, {"code": "FUTURE"})):
+            db.add(m.Event(account_id=account, plan_id=query.plan_id, observed_at=at,
+                           source_key=str(at), kind="example", payload=payload))
+    q = Replay(account_id=account, plan_id=query.plan_id, mode="investigate",
+               from_ms=end-60000, to_ms=end, idempotency_key="history")
+    run = jobs.submit(jobs.MOBILE, q)
+    assert jobs.submit(jobs.MOBILE, q)["run_id"] == run["run_id"]
+    report = jobs.read(jobs.MOBILE, jobs.Query(account_id=account, run_id=run["run_id"], scenario="H04"))
+    assert report["status"] == "completed" and report["verdict"] == "failed"
+    assert "private" not in str(report) and "FUTURE" not in str(report)
+    assert "模拟开市" not in report["assumptions"]
+    with factory.begin() as db:
+        assert not db.query(m.Command).count()
+
+
+def test_practice_requires_public_source_on_every_read(pg, monkeypatch):
+    from alerts import storage as st
+    from alerts.capabilities.context import CapabilityError
+    from alerts.simulation import playback, sessions
+
+    engine, factory = pg
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(sessions, "transaction", factory.begin)
+    sid = str(uuid.uuid4())
+    with factory.begin() as db:
+        db.add(st.Instrument(id="test", symbol="EUR/USD", label="test", calendar="ny17", precision=5, enabled=False))
+        db.flush()
+        db.add(st.MarketDataset(id="feed", instrument_id="test", logical_symbol="EURUSD",
+            identity={"source":"dukascopy","account_scope":"public","basis":"bid","provider_symbol":"EUR/USD"},volume_kind="ticks"))
+        db.flush()
+        db.add(st.HistoryVersion(id="v", dataset_id="feed",start=1,end=100,cursor=100,
+                                 status="published",published_at=100))
+        db.add(m.Simulation(id=sid,owner="practice:mobile",version=1,status="active",
+            updated_at=st.now_ms(),checkpoint={},receipts={},
+            view={"at":60,"playback":{"at":10,"source":"v","symbol":"EURUSD"}}))
+    req = sessions.SimulationRequest(action="inspect",session_id=sid,account_id="sim-"+sid,
+                                     version=1,idempotency_key="read")
+    assert sessions.run(None,req,practice=True)["at"]==60
+    with factory.begin() as db:
+        assert playback.home(db)["sessions"][0]["at"]==60
+        row = db.get(m.Simulation, sid)
+        row.view = {**row.view, "playback":{**row.view["playback"],"source":"missing"}}
+        for name,scope in (("mt4","public"),("dukascopy","sha256:"+"0"*64)):
+            db.add(st.Instrument(id=name,symbol="EURUSD",source=name,label=name,calendar="ny17",precision=5))
+            db.flush()
+            db.add(st.MarketDataset(id=name,instrument_id=name,logical_symbol="EURUSD",
+                identity={"source":name,"account_scope":scope,"basis":"bid","provider_symbol":"EURUSD"},volume_kind="ticks"))
+            db.flush()
+            db.add(st.HistoryVersion(id=name,dataset_id=name,start=1,end=100,cursor=100,
+                                     status="published",published_at=100))
+    with factory.begin() as db:
+        assert not playback.home(db)["sessions"]
+        assert [v["id"] for v in playback.home(db)["sources"]]==["v"]
+        for source in ("mt4","dukascopy"):
+            with pytest.raises(CapabilityError):
+                playback.verify(db,{"source":source})
+    with pytest.raises(CapabilityError):
+        sessions.run(None,req,practice=True)

@@ -9,7 +9,7 @@ import {
   type StatusGroup,
 } from "./planStatus";
 import { displayTime as qualityTime } from "../displayTime";
-import { actions, type Plan, type Step, type Workflow } from "./trading";
+import { actions, type Account, type Plan, type Step, type Workflow } from "./trading";
 
 export const reasons: Record<string, string> = {
   BRIDGE_OFFLINE: "交易桥接未连接",
@@ -40,6 +40,7 @@ export const reasons: Record<string, string> = {
 type Presentation = {
   key: StatusKey;
   note?: string;
+  market?: string;
   volume?: string;
   group: StatusGroup;
   tone: StatusTone;
@@ -130,7 +131,9 @@ export function isUnboundManagement(p: Plan) {
 
 export function draftDeadline(p: Plan) {
   if (isUnboundManagement(p)) return Infinity;
-  return (isUnapprovedDraft(p) ? (p.spec.entry_deadline ?? p.spec.expires_at) : p.spec.expires_at) ?? Infinity;
+  const managing = !!p.approved_version && p.spec.schema_version === 2 &&
+    (!!p.workflow?.positions || p.broker_review?.orders.some(o => o.status === "position"));
+  return (!managing ? (p.spec.entry_deadline ?? p.spec.expires_at) : p.spec.expires_at) ?? Infinity;
 }
 
 type Next = Workflow["next"][number];
@@ -308,12 +311,12 @@ function present(key: StatusKey, detail?: string): Presentation {
   return { key, group, tone, label, detail: detail || (group === "ended" ? meaning : action) };
 }
 
-export function versionNote(p: Plan) {
+export function versionNote(p: Plan,at=Date.now()) {
   const w = p.workflow;
   if (!p.approved_version || p.approved_version === p.version || (w && !w.candidate_version)) return;
   const active = w?.running && w.active_version === p.approved_version;
   const old = active ? (w?.managing ? "仍在管理" : "仍在值守") : "";
-  const expired = (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now();
+  const expired = draftDeadline(p) <= at;
   return (
     "v" +
     p.version +
@@ -330,19 +333,48 @@ export function minuteWarning(w?: Plan["workflow"]) {
   return label + " · " + m.used + "/" + m.limit + " 条，正在自动核对";
 }
 
-export function planPresentation(p: Plan): Presentation {
+function atEntryPrice(w: Workflow) {
+  const orders = w.watch_orders;
+  return w.phase === "managed" && w.watch_reliable && w.freshness === "fresh" && !w.position_conflict &&
+    w.positions > 0 && !w.pending && !w.in_flight?.length && !w.next?.length &&
+    orders?.length === w.positions && new Set(orders.map(o => o.ticket)).size === w.positions &&
+    orders.every(o => o.status === "position" && Number(o.open_price) > 0 && Number(o.open_price) === Number(o.sl));
+}
+
+function marketNote(w: Workflow, account?: Account,now=Date.now()) {
+  if (w.reason_code === "MARKET_CLOSED") return "休市中";
+  if (["QUOTE_STALE", "FX_QUOTE_STALE"].includes(w.reason_code)) return "等待行情";
+  if (!account || !w.watch_reliable || !w.watch_orders?.length) return;
+  const symbols = new Set(w.watch_orders.map(o => o.symbol));
+  if (symbols.size !== 1) return;
+  const symbol = w.watch_orders[0].symbol;
+  const session = account.watch_health?.market?.states[symbol];
+
+  if (session?.phase === "closed" && session.until && session.until > now) return "休市中";
+  const stamp = account.snapshot.quotes?.[symbol]?.observed_at;
+  if (stamp && now - stamp > 25_000) return "报价未更新";
+}
+
+export function planPresentation(p: Plan, account?: Account,at=Date.now()): Presentation {
   const w = p.workflow;
   const base = legacyPresentation(p);
   const group = w ? (w.group === "watching" ? "watch" : w.group === "ended" ? "ended" : "attention") : base.group;
   const phase = w?.phase;
   const q = w?.quality;
   const draft = isUnapprovedDraft(p);
-  const expiry = draft && draftDeadline(p) <= Date.now();
+  const expiry = draft && draftDeadline(p) <= at;
   let key: StatusKey;
   if (phase === "unknown" || base.tone === "unknown")
     return present("unknown", base.tone === "unknown" ? base.detail : undefined);
   if (w && !["processing", "watching", "ended"].includes(w.group))
     return present("reconcile", "分组待确认，数量暂不完整");
+  const quoteWait = w && group === "watch" && ["unstable", "recovering", "reconnecting"].includes(w.phase) &&
+    ["QUOTE_STALE", "FX_QUOTE_STALE"].includes(w.reason_code);
+  const managingWait = quoteWait && w.managing && w.positions > 0 && !w.position_conflict;
+  if (quoteWait && !managingWait)
+    return present("quoteWait", w.touch_progress?.pending ? "等待有效报价，已有挂单仍可能成交" : undefined);
+  if (w && group === "watch" && phase === "managed" && !w.positions && w.reason_code === "MARKET_CLOSED")
+    return present("sessionWait");
   if (w && group === "watch" && w.reason_code === "ANALYSIS_INPUT_PENDING" &&
       ["unstable", "recovering", "reconnecting"].includes(phase ?? "")) {
     const progress = w.touch_progress;
@@ -350,9 +382,11 @@ export function planPresentation(p: Plan): Presentation {
       : p.commands?.length === 0 ? "尚未提交挂单，行情核验通过后自动重试" : "行情核验中，请核对逐票进度";
     return present("awaitingMarket", detail);
   }
-  if (w && group==="watch" && (phase==="reconnecting"||w.reconnecting))
+  if (!managingWait && w && group==="watch" && (phase==="reconnecting"||w.reconnecting))
     return {...present("reconnecting","连接中断，正在重连"), group, at:w.touch_progress?.verified_at??undefined};
-  if (phase === "reconcile")
+  if (managingWait) key = "managed";
+  else if (w && group === "watch" && atEntryPrice(w)) key = "atCost";
+  else if (phase === "reconcile")
     key = w?.position_conflict || base.key === "positionConflict" ? "positionConflict" : "reconcile";
   else if (w && group === "attention" && phase !== "renewal" && phase !== "gap_review" &&
            phase !== "quality_review" && ["completed", "expired", "released", "transferred"].includes(p.state)) {
@@ -425,7 +459,7 @@ export function planPresentation(p: Plan): Presentation {
     const kind = entry?.order_type && pendingSide[entry.order_type];
     const pending = entry?.price && kind ? "待挂 " + kind + " · " + entry.price : undefined;
     const clock=p.entry_preparation?.opening;
-    const moment=Date.now();
+    const moment=at;
     const recovery=clock?.deadline && !clock.terminal && !clock.ordinary && moment<clock.deadline ?
       clock.window && clock.start ?
         (moment>=clock.window?"开市窗口已结束，正在核对":
@@ -447,11 +481,12 @@ export function planPresentation(p: Plan): Presentation {
   else if (key === "renewal") view.detail = "仍有 " + w.positions + " 笔持仓 · 动态管理已停止";
   else if (key === "paused" && w.pending) view.detail = "仍有挂单，撤单确认前可能成交";
   else if (key === "pending") view.detail = p.entry_preparation?.opening?.branch==="retest" && p.watch?.next ? p.watch.next : "等待成交或撤单确认";
-  if (key === "candidate" && (p.spec.entry_deadline ?? draftDeadline(p)) <= Date.now())
+  if (key === "candidate" && draftDeadline(p) <= at)
     view.detail = "修改稿已过期，请调整期限后重新审阅";
   if (key === "reconcile" && base.key === "reconcile" && base.detail) view.detail = base.detail;
   if (w.freshness === "stale" && w.pending > 0) notes.push("挂单为上次记录，等待核对");
-  if ((key === "managed" || key === "paused_managed" || key === "fixed_stop") && w.positions > 0) {
+  const held = ["managed", "paused_managed", "fixed_stop", "atCost"].includes(key) && w.positions > 0;
+  if (held) {
     if (p.state === "paused_entries") notes.push("入场已暂停");
     if (w.remaining == null) notes.push("余量待核对");
     else if (!view.detail.includes("手"))
@@ -487,7 +522,8 @@ export function planPresentation(p: Plan): Presentation {
       ].filter((x): x is string => !!x),
     );
   }
-  const reason = reasons[w.reason_code];
+  if (held && group === "watch") view.market = marketNote(w, account,at);
+  const reason = view.market ? undefined : reasons[w.reason_code];
   if ((group === "watch" || key === "managed") && reason && reason !== view.detail) notes.push(reason);
   if (notes.length) view.note = notes.join(" · ");
   return view;

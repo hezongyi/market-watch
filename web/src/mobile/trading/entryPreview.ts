@@ -52,7 +52,7 @@ function previewAtr(bars: PlanBar[], frame: string) {
   return atr > 0 && Number.isFinite(atr) ? atr : undefined;
 }
 
-export function entryPreview(p: Inputs, bars: PlanBar[]) {
+export function entryPreview(p: Inputs, bars: PlanBar[],now=Date.now()) {
   const { account, symbol, mode, side, points } = p;
   const snapshot = account.snapshot;
   const rule = snapshot.instruments?.find((r) => r.symbol === symbol);
@@ -102,7 +102,6 @@ export function entryPreview(p: Inputs, bars: PlanBar[]) {
   }
   const levels = { entry, stop, take, atr, atrPeriod, digits, captureProblem, reference: capture ? last?.end : p.authoritative?.end ?? last?.end };
   const quote = snapshot.quotes?.[symbol];
-  const now = Date.now();
   const ready = p.online && fresh(quote, now);
   function size(): {lots?:string; risk?:string; gap?:string; reward?:string; error?:string; indicative?:boolean; stamp?:number} | undefined {
     if (!side || !(entry > 0 && stop > 0)) return;

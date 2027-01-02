@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import { reasons } from "./planPresentation";
 import { displayDecimal, money } from "./format";
 import { useEffect, useState } from "react";
@@ -16,7 +17,7 @@ export function entryEstimate(preview: Awaited<ReturnType<typeof trading.preview
     first?.stop_evidence && first.stop && "预计止损 "+first.stop,
     first?.lots && first.worst_risk && `预计 ${displayDecimal(first.lots, 2)} 手 · 风险 ${money(first.worst_risk)} USD`,
     first?.estimate_basis && "按单笔预算试算，执行前复核账户风险",
-    preview.waiting?.length && (reasons[preview.waiting[0]] ?? "按计划条件审阅，等待交易条件恢复后核验"),
+    preview.deferred_entry ? "批准后等待开市，复核挂价、止损和风险后再挂单" : preview.waiting?.length && (reasons[preview.waiting[0]] ?? "按计划条件审阅，等待交易条件恢复后核验"),
     dynamic && first.reference_end && `参考柱收盘 ${displayTime(first.reference_end,true)}`,
     dynamic && first.worst_risk && `按触发价估算于 ${displayTime(dynamic,true)}，执行时重算`,
     unavailable && (["GROUP_RISK_LIMIT","RISK_LIMIT","ACCOUNT_RISK_LIMIT"].includes(unavailable)
@@ -26,6 +27,7 @@ export function entryEstimate(preview: Awaited<ReturnType<typeof trading.preview
 }
 
 export function useEntryRemaining(deadline?: number | null) {
+  const { now: businessNow } = useTradingEnvironment();
   const [,refresh] = useState(0);
   useEffect(() => {
     if (!deadline) return;
@@ -33,7 +35,7 @@ export function useEntryRemaining(deadline?: number | null) {
     function sync() {
       clearTimeout(timer);
       refresh(n => n+1);
-      const left = Number(deadline) - Date.now();
+      const left = Number(deadline) - businessNow();
       if (left > 0) timer = window.setTimeout(sync, (left-1) % (left>60000 ? 60000 : 1000) + 1);
     }
     sync();
@@ -41,7 +43,7 @@ export function useEntryRemaining(deadline?: number | null) {
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", sync); };
   },[deadline]);
   if (!deadline) return "";
-  const ms = deadline-Date.now();
+  const ms = deadline-businessNow();
   if (ms<=0) return "入场已截止";
   if (ms<=60000) return `剩余 ${Math.ceil(ms/1000)} 秒`;
   const minutes = Math.ceil(ms/60000);

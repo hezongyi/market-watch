@@ -33,7 +33,8 @@ def size(rule, available, unit, cap, dynamic):
 
 def exposure(acct, group_tickets, at):
     contracts = {r["symbol"]:r for r in acct.snapshot["instruments"]}
-    total = grouped = D(0)
+    from .money import frozen_exposure
+    total, grouped = frozen_exposure(), D(0)
     seen = set()
     for order in acct.snapshot["orders"]:
         rule = contracts.get(order["symbol"]) or order.get("valuation")

@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from .context import CapabilityError
 
-SCOPES = frozenset({"market:read", "market:write", "analysis:read", "charts:read", "alerts:read", "alerts:write", "trading:read", "trading:write", "reviews:write"})
+SCOPES = frozenset({"market:read", "market:write", "analysis:read", "charts:read", "alerts:read", "alerts:write", "trading:read", "trading:write", "trading:validate", "reviews:write"})
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ class Registry:
             or not callable(capability.handler)
         ):
             raise ValueError("Invalid capability metadata")
-        writes = {scope for scope in capability.scopes if scope.endswith(":write")}
+        writes = {scope for scope in capability.scopes if scope.endswith(":write") or (scope == "trading:validate" and capability.name in {"trading_simulation","trading_validate_plan","trading_replay_plan"})}
         if bool(writes) != (capability.effect == "write"):
             raise ValueError("Capability effect must match permission scopes")
         for model in (capability.input_model, capability.output_model):

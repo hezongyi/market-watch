@@ -1,3 +1,5 @@
+import { useTradingEnvironment } from "./environment";
+import {useTradingRead,useTradingSnapshot} from "./tradingSnapshots";
 import {ReplayChart} from "./OrderChart";
 import { TradingCard } from "./EntryRows";
 import type {MonthlySelection} from "./MonthlyPnl";
@@ -5,7 +7,7 @@ import {Fragment, useCallback, useEffect, useRef, useState, type RefObject} from
 import {LoaderCircle, X} from "lucide-react";
 import {Button} from "../components/ui/button";
 import MobileSheet from "../MobileSheet";
-import {api, errorMessage} from "../../api";
+import {errorMessage} from "../../api";
 import {brokerDay, decimalPlaces, displayDecimal, money} from "./format";
 import {historyQuery, type HistoryFilters} from "./ArchiveFilters";
 import { Profit } from "./TradingOrderList";
@@ -109,29 +111,35 @@ export default function ArchivePanel({account, filters, refresh, online, active,
   monthly?:MonthlySelection; clearMonth():void; account:Account; filters:HistoryFilters; refresh:number; online:boolean; active:boolean;
   surface:RefObject<HTMLDivElement|null>; openChart(t:ArchivedTrade):void; openPlan(id:string):void;
 }) {
+  const { api } = useTradingEnvironment();
   const query = monthly ? new URLSearchParams({year:String(monthly.year),month:String(monthly.month),mode:monthly.mode}) : historyQuery(filters);
   query.set("account_id", account.archive_account_ids?.[0] ?? account.id);
   account.archive_account_ids?.forEach(id=>query.append("account_ids",id));
   const endpoint = monthly ? "/trading/equity/monthly/orders?" : "/trading/archive/orders?";
   const serial = query.toString();
-  const [summary,setSummary]=useState<{query:string;data:Totals}>();
-  const totals=summary?.query===serial && !monthly ? summary.data : undefined;
-  useEffect(()=>{
-    if(!active || !online || monthly || filters.group!=="closed")return;
-    const controller=new AbortController();
-    void api<Totals>("/trading/archive/pnl?"+serial+"&daily=true",undefined,controller.signal)
-      .then(data=>{if(!controller.signal.aborted)setSummary(data.daily?{query:serial,data}:undefined);})
-      .catch(()=>{if(!controller.signal.aborted)setSummary(undefined);});
-    return ()=>controller.abort();
-  },[active,online,monthly,filters.group,serial,refresh]);
+  const totalsPath="/trading/archive/pnl?"+serial+"&daily=true";
+  const {value:summary}=useTradingRead(totalsPath,active&&online&&!monthly&&filters.group==="closed",String(refresh),
+    signal=>api<Totals>(totalsPath,undefined,signal),()=>{});
+  const totals=!monthly&&summary?.daily?summary:undefined;
+  const {value:cached,store}=useTradingSnapshot<Page>(endpoint+serial);
   const empty = ():State => ({query:serial, items:[], next_cursor:null, loaded:false, loading:false, error:""});
   const [state, setState] = useState<State>(empty);
   const current = useRef(state); current.current = state;
   const request = useRef<AbortController|null>(null), loaded = useRef({serial:"", refresh:-1});
   const sentinel = useRef<HTMLDivElement>(null), failedCursor = useRef<string | undefined>(undefined);
-  const [selected, select] = useState<ArchivedTrade>();
-  const [detailError, setDetailError] = useState("");
-  const page = state.query === serial ? state : empty();
+  const [row, select] = useState<ArchivedTrade>();
+
+  const sourceId=row?.account_id||account.id;
+  const detailPath=row?"/trading/archive/detail?"+new URLSearchParams({account_id:sourceId,id:row.id}):"";
+  const {value:full,error:problem}=useTradingRead(detailPath,online&&active,"",async signal=>{
+    const result=await api<ArchivedTrade>(detailPath,undefined,signal);
+    if(result.account_id!==sourceId||result.id!==row?.id)throw Error("订单账户不符");
+    return result;
+  },()=>{});
+  const detailError=problem?errorMessage(problem):"";
+  const selected=full??row;
+  const currentPage=state.query===serial?state:empty();
+  const page=!currentPage.loaded&&cached?{...currentPage,...cached,loaded:true,next_cursor:null}:currentPage;
   const load = useCallback(async (cursor?:string) => {
     if (!active || !online || request.current) return;
     const controller = new AbortController(); request.current = controller; failedCursor.current = cursor;
@@ -139,9 +147,10 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     const params = new URLSearchParams(serial);
     if (cursor) params.set("cursor", cursor);
     try {
-      const result = await api<Page>(endpoint + params, undefined, controller.signal);
+      const path=endpoint+params;
+      const result=await store!.request(path,signal=>api<Page>(path,undefined,signal));
       if (controller.signal.aborted) return;
-      if(!cursor)loaded.current={serial,refresh};
+      if(!cursor){store!.put(endpoint+serial,result);loaded.current={serial,refresh};}
       setState(old => {
         const previous = cursor && old.query === serial ? old.items : [];
         const ids = new Set(previous.map(item => `${item.account_id}:${item.id}`));
@@ -151,7 +160,7 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     } catch (error) {
       if (!controller.signal.aborted) setState(old => ({...old, loading:false, error:errorMessage(error)}));
     } finally {if (request.current === controller) request.current = null;}
-  }, [serial, active, online, endpoint, refresh]);
+  }, [store,serial, active, online, endpoint, refresh]);
   useEffect(() => {
     if (active && online && (loaded.current.serial !== serial || loaded.current.refresh !== refresh || !current.current.loaded)) {
       void load();
@@ -169,15 +178,6 @@ export default function ArchivePanel({account, filters, refresh, online, active,
     observer.observe(sentinel.current);
     return () => observer.disconnect();
   }, [active, online, selected, page.loading, page.error, page.next_cursor, surface, load]);
-  useEffect(() => {
-    if (!selected || !online || !active) return;
-    const controller = new AbortController(); setDetailError("");
-    const sourceAccountId=selected.account_id||account.id;
-    void api<ArchivedTrade>("/trading/archive/detail?" + new URLSearchParams({account_id:sourceAccountId, id:selected.id}), undefined, controller.signal)
-      .then(result => {if (!controller.signal.aborted) select(result);})
-      .catch(error => {if (!controller.signal.aborted) setDetailError(errorMessage(error));});
-    return () => controller.abort();
-  }, [account.id, selected?.id, selected?.account_id, online, active]);
   return <section className="archive-panel" aria-label="历史记录">
     {monthly && <><Button variant="outline" onClick={clearMonth} aria-label="清除月份筛选">{monthly.year}年{monthly.month}月 · {monthly.mode==="equity"?"当月相关订单":"当月已平仓"}<X data-icon="inline-end"/></Button>{monthly.mode==="equity"&&<p className="monthly-related-note">列表金额为整笔已实现盈亏，并非当月贡献。</p>}</>}
     {!!totals?.closed_count && page.loaded && <div className="archive-realized">
@@ -194,13 +194,13 @@ export default function ArchivePanel({account, filters, refresh, online, active,
       return <Fragment key={`${order.account_id}:${order.id}`}>
         {newDay && <h3 className="archive-day">{brokerDay(day)}
           {totals?.daily[day]!=null&&<Profit value={totals.daily[day]}/>}</h3>}
-        <ArchiveRow order={order} showAccountSource={!!account.archive_account_ids} open={() => {setDetailError(""); select(order);}} />
+        <ArchiveRow order={order} showAccountSource={!!account.archive_account_ids} open={() => { select(order);}} />
       </Fragment>;
     })}
     <div className="archive-load-status" ref={sentinel} aria-live="polite" aria-busy={page.loading}>
       {page.loading ? <LoaderCircle className="archive-loading" aria-label="正在加载历史记录" /> : online && page.error
         ? <Button variant="ghost" disabled={!online} onClick={() => void load(failedCursor.current)}>加载失败，点此重试</Button>
-        : page.loaded && page.items.length > 0 && !page.next_cursor ? <small>已显示全部记录</small> : null}
+        : currentPage.loaded && page.items.length > 0 && !page.next_cursor ? <small>已显示全部记录</small> : null}
       {page.error && <span className="sr-only" role="alert">{page.error}</span>}
     </div>
     <MobileSheet title={selected?.kind === "cash" ? "资金流水详情" : "历史订单详情"} open={!!selected} close={() => select(undefined)}>

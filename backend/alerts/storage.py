@@ -26,8 +26,12 @@ from sqlalchemy.orm import Session as ORMSession
 from .config import settings
 from .domain import Candle, Rule, State
 
+_simulation_clock = ContextVar("simulation_clock", default=None)
+
 
 def now_ms():
+    if (clock := _simulation_clock.get()) is not None:
+        return clock.at
     return int(datetime.now(UTC).timestamp() * 1000)
 
 

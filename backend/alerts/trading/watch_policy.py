@@ -139,7 +139,8 @@ def protection_revision(db, acct, plan, spec, orders, selected, at, result):
             guards[alias] = step
     for alias, order in orders.items():
         quote = acct.snapshot["quotes"].get(order["symbol"])
-        if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
+        if (targets or acct.identity["environment"] != "demo" or result.get("excluded_pending")) and (
+                not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS):
             fail("QUOTE_STALE", "等待最新报价")
         if Decimal(order["sl"]) <= 0:
             fail("WATCH_POLICY", "请先核实每票有效止损")
@@ -191,3 +192,58 @@ def cancelled_batch(db, acct, plan, old, commands):
                 or cancel.payload.get("ticket") != order["ticket"] or not cancellation_matches(cmd, cancel)):
             return False
     return True
+
+
+def admit_revision(db, acct, plan, spec, previous, *, draft=False):
+    """An immutable, filled legacy entry is evidence, never a new entry request."""
+    from .touch import admit
+
+    baseline = previous
+    if previous and spec.management_end == "until_flat" and previous.entry_deadline:
+        baseline = previous.model_copy(update={"management_end": "until_flat", "expires_at": None})
+    if (previous and enabled(acct) and acct.identity["environment"] == "demo"
+            and plan.state in {"approved", "active", "paused_entries"}
+            and not previous.touch and previous.steps and previous.schema_version == 2
+            and previous.steps[0].module == "entry"
+            and spec.steps[:len(previous.steps)] == previous.steps
+            and spec.model_copy(update={"steps": previous.steps}) == baseline
+            and len(spec.steps) > len(previous.steps)
+            and _only_r_management(spec)):
+        from .revisions import inspect_position
+
+        inspect_position(db, acct, plan, spec)
+        return
+    admit(acct, spec, draft=draft, previous=previous)
+
+
+def _only_r_management(spec):
+    from .schemas import Step
+
+    entry = spec.steps[0]
+    base = {k: getattr(entry.intent, k) for k in (
+        "symbol", "rule_version", "max_loss_usd", "max_spread", "max_deviation")}
+    guards = 0
+    for step in spec.steps[1:]:
+        threshold = step.condition.threshold
+        if not threshold or Decimal(threshold) <= 0:
+            return False
+        if step.module == "protection":
+            guards += 1
+            action = dict(action="modify", sl_policy="entry_break_even_v1")
+        elif step.module == "exit" and step.intent.close_remaining:
+            action = dict(action="close", close_remaining=True)
+        elif step.module == "exit" and step.intent.original_fraction:
+            action = dict(action="close", original_fraction=step.intent.original_fraction)
+        else:
+            return False
+        if step.after not in (None, entry.id):
+            return False
+        expected = Step(
+            id=step.id, rule_id=step.rule_id, module=step.module, after=step.after,
+            condition=dict(kind="at_or_above", source="mt4_r_v1", threshold=threshold,
+                           market=step.condition.market),
+            intent=dict(**base, position_step=entry.id, **action),
+        )
+        if step != expected:
+            return False
+    return guards <= 1

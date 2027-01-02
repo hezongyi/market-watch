@@ -1,6 +1,6 @@
 # Market Watch v2.14.0 · OMS 个人盯盘助手验收台账
 
-**MW-v2.14.0-OMS-WATCH · R6**　[实施方案](../plans/oms-watch-v2.14.0.md) · [场景及复现](../prototypes/oms-watch-v2.14.0/README.md)
+**MW-v2.14.0-OMS-WATCH · R7**　[实施方案](../plans/oms-watch-v2.14.0.md) · [场景及复现](../prototypes/oms-watch-v2.14.0/README.md)
 
 下段为实施前原型基线，正式开发灰度记录见文末。原型提交 `bef1378c`。Chromium 离线 19 场景 × 4 宽度 × 2 主题 × 2 字号共 304 组检查通过，另验新建菜单、接管空态、名称和管理抽屉、未保存返回、复盘到历史订单及返回、多票均价、部分平仓、止盈覆盖、缺止损、异价挂单与逐票距离、四区折叠与保留输入、加仓禁用、单页草稿回看、桌面、筛选、趋势线放大、规则展开、逐票、调整前后版本、时间线及返回。内外网及固定版文件哈希与本地相同。R1–R5 固定稿和独立五计划分享文件哈希未变。这些结果不得勾选下表正式项目。
 
@@ -165,3 +165,39 @@ Web `6d3aad98` 已在 Ubuntu 持久开发实例 `mw-dev` 单独更新，后台�
 | review | 用对应构建的移动样式和正式摘要组件单独渲染试算样例。未完成从真实草稿到审阅和批准的全流程验收 |
 
 本机只读对照记录 `artifacts/r6/comparison.html` 含 14 组图片，涉及个人交易数据，不上传仓库或网页库。Web 镜像构建、计划展示、十进制格式、R6 均价及保护范围、手机分组和 R6 浏览器回归通过。无 Android 真机结论，不替代真实模拟交易及长期观察。仅回退本次界面时可将 Web 单服务恢复为 `market-watch-web:watch-r6-c3bd8e6b`，保持执行服务和最低格式不变。
+
+## 2027-01-01 · R7 最小闭环收口
+
+执行人 Codex。Ubuntu 开发实例，基线 v2.14.0，分支 feat/trading-page-acceptance-v214。产品与测试提交 `cfeed4bf`。本轮只改模板加载收尾和测试，不改策略、存储、交易授权、指令或网关。此前已批准的追加规则继续执行。下表补充原始台账，分项证据不折算为整项签收。
+
+| 项目 | 核验结果 | 未覆盖的边界 |
+|---|---|---|
+| A01、A18 | 开发实例只读复核。三项值守、两项已结束，五笔持仓均核实止损，五项有效管理归属，零余挂、零未决。部署后在 390×844 浏览器逐个打开三项详情，固定止损、已平保、管理持仓与列表一致，均无横向溢出 | 在管样本均未带新版 watch_grant，不能签新版新建。A18 沿用原验收记录，A01 尚缺完整逐屏对照 |
+| A02–A05 | R6 签署测试覆盖方向、三个周期、保本及 TP 组合，旧审阅拒绝且零指令。修复原模板请求成功后仍停在不可操作快照的问题。手机浏览器回归同时确认默认模板摘要、可点击、进入新建 | 模板属于兼容路径。新授权的真实手机审阅到启动仍待测 |
+| A06–A10、S01 | 扩展 test_watch_signed_entry 的两个 H1 样例。同一多单或空单签署后挂 0.01、0.02、0.02 手三票。一次换柱三个原票各改一次，下一柱目标不变不改价。先成一票，余两票保留，再全成。逐票保本且 TP 不变，按三次历史快照核对余仓 2、1、0。每步重复巡检，累计九条指令，只有最后一票清账后才有唯一完成事件，最终 closed | 投影、成交、按 TP 价格退出均由隔离夹具驱动。无真实券商自然成交或原生 TP 结论 |
+| A11–A13、S02–S04 | test_gtc_roll_then_fill、test_gtc_connection_group_reminders_and_recovery、test_touch_watch_survives_inspector_restart_postgres、test_touch_gap_is_sticky、test_watch_append_r_after_pending_fill 等分别检查离线成交、长时告警、巡检重启、触价证据与存量管理 | 多个独立测试，尚缺跨两柱实测、数周在管观察和同一次未成交机会的完整证据。四个场景均保留独立签收 |
+| A14–A16 | 计划展示、十进制格式、R6 加权均价、保护范围和浏览器模板创建回归通过。原构建交易页回归进入历史图表的无许可库降级路径 | 仍缺 A16 本人操作计时、完整视觉差异和真机证据 |
+| A17 | 独立复核检查同组交易回放、结案判定和模板请求竞态。已复验两项性能失败，阈值未变。Web 正式镜像构建通过 | 当前分支未跑远程 CI |
+| A19–A21 | 只读采样时 EURUSD、USDCAD 券商最后报价仍为 12 月 31 日，交易时段状态 waiting，例外日历限流。既有通知通道已配置 | 无新鲜报价。未下单或改撤、未发测试通知，不复用已消费授权。须有同组原票、改价与撤单、自然触价、券商 TP、交易事件实收证据 |
+| A22 | 记录存量样本基线，不计入正式观察 | 新版有效受管样本的两个完整交易周尚未取得 |
+
+**复现与失败复验**
+
+- 用本地 Docker 和无外部网络的 PostgreSQL 14.24 临时容器，单独使用 oms_r6_test。需要 PostgreSQL 的并发、迁移和性能用例连接该库，其余沿用隔离 SQLite 与 MockTerminal。执行上文后端最小回归入口，另加 test_trading_postgres.py、test_trading_management.py、test_trading_entry_modes.py、test_trading_broker_sessions.py。首轮 464 项通过、2 项超时。并行任务结束后单独运行 test_trading_postgres.py::test_mobile_state_read_does_not_wait_for_bridge_account_lock 和 test_trading_workflow_budget.py，4 项通过。500 计划三轮 P95 为 320.87、302.24、307.03 ms，每页 9 次查询。首轮峰值 661.13 ms，未证明并行高负载下始终达标。
+- 单跑 backend/tests/test_trading_watch_r6.py，39 项通过。首次退出回放用默认 mock-native 时间，无法与券商历史匹配，系统保留三笔未核实持仓。更换为可解析的原生时间后多空均通过，未降低生产对账要求。
+- 首轮 mobile-entry-modes.browser.cjs 复现模板摘要缺失，按钮被 inert 预览遮挡。成功请求同批解除 busy 并切换模板，保留默认选择和点击断言，正式页面隔离测试通过。未放开 R6 模板准入。
+- mw-dev 仅 Web 从 next-card-63f5cfa5 更新到 next-card-cfeed4bf。API、交易与通知进程仍为 closed-e8ac94da，OMS 网关为 watch-r6-c3bd8e6b。回退时先核对持久配置与实际镜像，仅还原 Web 至上版，保留存量授权与交易数据。
+- 新构建隔离 Chromium 依次运行 MOBILE_WATCH_R6、MOBILE_PLAN_GROUPS、MOBILE_PLAN_STATUS 的 mobile-trading.browser.cjs 和 MOBILE_REOPEN_ENTRY_ONLY=1 MOBILE_START_RECOVERY=1 的 mobile-entry-modes.browser.cjs，均通过。确认丢失启动响应后刷新按原请求键核对。开发实例只读确认仅目标模拟账户启用新版准入，实盘执行与新版准入均关闭，交易网关报告格式 14。
+
+**本轮签收**。按原台账整项签收口径保留 A18，累计 1/22，其他各项以上述分项证据为准。S01–S04 均未完成全部隔离和终端双层签收。下个可交易窗口优先 A19 和 S01，按第 5 节确认本次模拟测试边界。以同一组计划、版本和原票串起改价、成交、保护、平仓及交易通知，撤单另取未成交样本。首个合格交易周开始逐日登记 A22。
+
+### 2027-01-01 · R7 开市前复验
+
+候选 `ea5e9ad6`。本次没有改变交易授权、入场和保护策略。以下结果补充前表，整项签收口径不变。
+
+- A11–A13 / S02–S04。普通计划与滚动挂单在 179999、180000、1979999、1980000 毫秒检查首报及持续提醒。跨三天休市、升级旧告警记录、恢复首轮又断线，均保留原中断起点。仅确认休市时暂停报价过期提醒，重新评估后一次解除。EURUSD、USDCAD 交错断线分别计时，未达到首报的计划不会继承别人的恢复通知。独立审查提出的两处缺陷已复测，另补旧通知收件计划核对。使用隔离数据库、虚拟时钟与通知队列，未实发。
+- A13。展开「入场依据与券商核对 → 为什么没有成交」查看应复核、实际评估、快照核实、下次复核及逐票记录。申请价和券商快照分列。浏览器核对本版改价及发送时间，排除其他版本。没有连续历史报价时不能认定当时已触价。
+- A16。隔离 Chromium 运行 MOBILE_TREND_EDITOR=1 MOBILE_WATCH_TIMING=1 的 mobile-entry-modes.browser.cjs。从已选品种图表确认两点、填写总手数、初始止损、允许亏损与账户风险上限到审阅 1670 ms，核对两锚点及默认三份。MOBILE_PLAN_GROUPS=1 的 mobile-trading.browser.cjs 从点计划页到九条分组和五条样本状态就绪 1821 ms。仅测自动化交互，模拟估算和审阅响应。本人 60 秒操作及 10 秒辨认下一步与待办仍待验。
+- A17。隔离后端 workflow、touch_*、watch_r6、entry_modes、agent_recovery、position_watch、minute_recovery 共 274 项通过。补升级兼容后重跑 touch_watch、workflow、watch_r6 共 116 项通过，含重复项。tsc、Vite、MOBILE_WATCH_R6、MOBILE_PLAN_GROUPS、MOBILE_PLAN_STATUS、MOBILE_TOUCH_CAPS 与 MOBILE_REOPEN_ENTRY_ONLY + MOBILE_START_RECOVERY 通过。未跑远程 CI。
+- mw-dev 已更新 Web 至 next-card-ea5e9ad6，API、交易、通知至 closed-ea5e9ad6。网关保持 watch-r6-c3bd8e6b。回退时先核对持久配置和运行镜像，仅还原上述四服务至 next-card-cfeed4bf 和 closed-e8ac94da，保留授权和交易数据。上线后 API 健康，交易心跳约 3 秒，交易及通知进程启动日志未发现报错。
+- 14:31 UTC 只读复核，模拟 3 笔值守、2 笔已结束，5 票均有 SL、无未知指令。390 像素宽下三张详情主卡均无横向溢出。EURUSD 空单仍按 V2 管理至平仓，4 条规则等待行情。两个品种最后报价仍在 12 月 31 日，日历受限，交易时段为 waiting。没有在开发实例发交易或测试通知。存量样本不能代替新版准入计划，A19–A22、S01–S04 的终端证据和两周观察仍待补齐。

@@ -1,3 +1,4 @@
+import { useTradingEnvironment } from "./environment";
 import {OrderParts,OrderProgress} from "./OrderParts";
 import {splitLots,validParts} from "./lotAllocation";
 import { acceptsPick } from "./chartData";
@@ -23,7 +24,6 @@ import { MobileOverlaysProvider,useOverlayBack } from "../WatchOverlays";
 import {
   blockerLabels,
   logTradingReadFailure,
-  trading,
   type Account,
   type Command,
   type DirectOpenState,
@@ -99,6 +99,7 @@ export default function DirectOpenPage({
   close(): void;
   viewOrder(order: Order): void;
 }) {
+  const { trading, now: businessNow } = useTradingEnvironment();
   const page = useRef<HTMLElement>(null);
   const submitLock = useRef(false);
   const recentKey = `mw-direct-symbols:${profileKey}:${account.id}`;
@@ -146,7 +147,7 @@ export default function DirectOpenPage({
           AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
         );
         if (stopped || controller.signal.aborted) return;
-        const sampledAt = Date.now();
+        const sampledAt = businessNow();
         setNow(sampledAt);
         setConnectionSample(previous => advanceConnectionSample(previous, sample.snapshot, sampledAt, sample.observed_at));
         setReadFailed(false);
@@ -161,7 +162,7 @@ export default function DirectOpenPage({
         }
       } catch (reason) {
         if (!stopped && !controller.signal.aborted) {
-          setNow(Date.now());
+          setNow(businessNow());
           setReadFailed(true);
           if (reason instanceof ApiError && [401, 403].includes(reason.status)) setConnectionSample(undefined);
           logTradingReadFailure("市价开仓", reason);
@@ -299,7 +300,7 @@ export default function DirectOpenPage({
     if (side === next) return;
     setSide(next);
     setError("");
-    const automatic = !!(preset && rule?.tick_size && reference && fresh(reference, Date.now()));
+    const automatic = !!(preset && rule?.tick_size && reference && fresh(reference, businessNow()));
     setDerivedFields({sl:automatic,tp:automatic});
     if (automatic && preset && rule && reference)
       setPrices(protectionPrices(rule, reference, next, preset));
@@ -307,7 +308,7 @@ export default function DirectOpenPage({
   }
 
   function fillPreset(next: typeof defaultPreset) {
-    if (!side || !rule?.tick_size || !reference || !fresh(reference, Date.now())) return;
+    if (!side || !rule?.tick_size || !reference || !fresh(reference, businessNow())) return;
     setDerivedFields({sl:true,tp:true});
     setPrices(protectionPrices(rule, reference, side, next));
     setPreset(next);
@@ -349,7 +350,7 @@ export default function DirectOpenPage({
       !rule ||
       !quote ||
       invalidSplit || blockedReason ||
-      !fresh(quote, Date.now()) || (usesReference && !fresh(snapshot?.snapshot.references?.[symbol], Date.now()))
+      !fresh(quote, businessNow()) || (usesReference && !fresh(snapshot?.snapshot.references?.[symbol], businessNow()))
     )
       return;
     const saved = readPending(requestStorage);

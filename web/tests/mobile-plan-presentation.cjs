@@ -145,6 +145,7 @@ assert.match(managedSummary({...close,close_remaining:false,fraction:"1/3"}),/�
 assert.match(managedSummary({...guard,condition:{managed_exit:{protection:{mode:"distance",start:"immediate",distance:"0.002"}}}}),/跟踪价差 0.002/);
 assert.match(managedSummary({...close,condition:{managed_exit:{candle:{timeframe:"D1"},boundary:{basis:"trend",confirmation:"close",direction:"above"}}}}),/D1 趋势线 向上 收盘确认 · 平余仓/);
 assert.match(api.versionNote({...active,version:2,spec:{...spec,entry_deadline:1},workflow:ongoing}),/草稿已过期.*仍在管理/);
+assert.match(api.versionNote({...active,version:2,spec:{...spec,schema_version:2,entry_deadline:1,expires_at:null,management_end:"until_flat"},workflow:ongoing}),/待批准.*仍在管理/);
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"manual"}),"已撤单 · 主动撤单");
 assert.equal(status.historyLabel({outcome_code:"withdrawn",withdrawal_reason:"deadline",voided:true}),"已撤单 · 到期撤单 · 已作废");
 console.log("Market recovery, scoped scale controls, mixed receipts, exit summaries and withdrawal reasons passed.");
@@ -153,6 +154,11 @@ assert.equal(fixedStop.group,'watch');
 assert.equal(fixedStop.label,'固定止损');
 assert.match(fixedStop.detail,/未设置动态管理/);
 const gtc={...spec,entry_policy:{mode:'touch_v1',parts:3},expires_at:null,management_end:'until_flat'};
+for (const phase of ["unstable","recovering","reconnecting"]) {
+  assert.equal(present(phase,"watching",{reason_code:"QUOTE_STALE"}).label,"等待行情");
+}
+assert.equal(present("managed","watching",{reason_code:"MARKET_CLOSED"}).label,"等待开市");
+assert.equal(present("unknown","processing",{reason_code:"QUOTE_STALE"}).key,"unknown");
 const offline={phase:'reconnecting',group:'watching',reconnecting:true,touch_progress:{verified_at:12345}};
 const reconnecting=show({state:'active',spec:gtc,approved_spec:gtc,workflow:offline});
 assert.equal(reconnecting.group,'watch');
@@ -171,3 +177,20 @@ assert.match(api.minuteWarning({minute_backlog:{used:30,limit:1440}}), /分钟�
 assert.match(api.minuteWarning({minute_backlog:{used:1440,limit:1440}}), /缓存已满/);
 assert.match(show({state:"active",spec:gtc,approved_spec:gtc,
   workflow:{...offline,reason_code:"ANALYSIS_INPUT_PENDING",touch_progress:{pending:"0.05"}}}).detail,/已挂单/);
+
+const verified = {group:"watching",phase:"managed",positions:1,managing:true,remaining:"0.08",
+  freshness:"fresh",watch_reliable:true,watch_orders:[{...order,open_price:"1.11000"}],next:[]};
+const marketView=(patch,phase="waiting",until=Date.now()+60000)=>api.planPresentation(
+  {...plan,state:"active",workflow:{...verified,...patch}},
+  {watch_health:{market:{states:{EURUSD:{phase,until}}}},snapshot:{quotes:{EURUSD:{observed_at:Date.now()-60000}}}});
+assert.equal(marketView({}).label,"已平保");
+assert.equal(marketView({}).market,"报价未更新");
+assert.equal(marketView({phase:"fixed_stop"},"closed").market,"休市中");
+assert.equal(marketView({},"closed",Date.now()-1).market,"报价未更新");
+assert.equal(marketView({watch_reliable:false}).label,"管理持仓");
+assert.equal(marketView({positions:2}).label,"管理持仓");
+assert.equal(marketView({next:[guard]}).label,"管理持仓");
+const waitingPosition=marketView({phase:"reconnecting",reason_code:"QUOTE_STALE",next:[guard]});
+assert.equal(waitingPosition.label,"管理持仓");
+assert.equal(waitingPosition.market,"等待行情");
+assert.equal(marketView({phase:"unknown",group:"processing"}).market,undefined);

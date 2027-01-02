@@ -332,6 +332,18 @@ def require_close_tail(db, source, sample):
     last = next(iter(reversed(list(scheduled_bars(db, minute, bar["start"], bar["end"])))), None)
     if not last:
         fail("ANALYSIS_INPUT_PENDING", "等待尾分钟日历确认")
+    feed = db.info.get("simulation_feed")
+    if feed is not None and db.get_bind().dialect.name == "sqlite":
+        from ..storage import CompositeRevision
+
+        revision = db.get(CompositeRevision, source.revision_id)
+        symbol = revision.rules.get("symbol") if revision else None
+        tail = feed.minutes.get(symbol, {}).get(last[0])
+        if (not tail or (tail.get("start"), tail.get("end")) != last or last[1] > feed.at
+                or tail.get("session_conflict") or not (
+                    tail.get("synthetic") or (tail.get("complete") and tail.get("source_confirmed")))):
+            fail("ANALYSIS_INPUT_PENDING", "等待收盘尾分钟确认")
+        return
     try:
         page = read_window(db, source.composite_id, "M1", *last,
                            revision_id=source.revision_id,

@@ -1,10 +1,11 @@
+import { useTradingEnvironment } from "./environment";
+import {useTradingSnapshot} from "./tradingSnapshots";
 import { useEffect, useState } from "react";
 import { ChartCandlestick } from "lucide-react";
-import { api } from "../../api";
 import { Button } from "../components/ui/button";
 import { useOverlayActive } from "../WatchOverlays";
 import { displayTime } from "../displayTime";
-import { readBars, useEntryBars } from "./planBars";
+import { useEntryBars } from "./planBars";
 import type { PlanBar } from "./PlanCandleChart";
 import type { ArchivedTrade } from "./ArchivePanel";
 import type { Account, Order, CaptureSource } from "./trading";
@@ -27,6 +28,7 @@ type Props = {
   disabled?: boolean;
 };
 function OpenChart({ p, close }: { p: Props; close: () => void }) {
+  const { readBars, api, now: businessNow } = useTradingEnvironment();
   const [data, setData] = useState<{
     bars: PlanBar[];
     source: CaptureSource;
@@ -36,8 +38,10 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
   const active = useOverlayActive();
   const trade = p.trade,
     chart = trade?.chart;
+  const replayKey=trade&&chart?.revision_id?JSON.stringify(["replay-chart",trade.account_id,chart.symbol,chart.revision_id,chart.open_ms,chart.close_ms]):"";
+  const {value:replay,store}=useTradingSnapshot<{bars:PlanBar[];source:CaptureSource}>(replayKey);
   const opened = !trade && p.ticket ? p.levels.find((l) => l.at)?.at : undefined;
-  const live = useEntryBars(trade ? undefined : p.source, "H4", opened, p.online);
+  const live = useEntryBars(trade ? undefined : p.source, "H4", opened, p.online, {snapshot:!!p.ticket});
   useEffect(() => {
     if (!trade && live.bars?.length && p.source) setData({ bars: live.bars, source: p.source });
   }, [live.bars, !!trade]);
@@ -66,7 +70,7 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
         };
       } else throw Error();
       const frame = { ...source, timeframe: "H4" };
-      const before = chart?.close_ms ? Math.min(Date.now(), chart.close_ms + 4 * 3600000 * 6) : Date.now();
+      const before = chart?.close_ms ? Math.min(businessNow(), chart.close_ms + 4 * 3600000 * 6) : businessNow();
       let bars = await readBars(frame, before, signal);
       while (chart?.open_ms && bars.length && bars[0].start > chart.open_ms && !signal.aborted) {
         const older = await readBars(frame, bars[0].start, signal);
@@ -75,7 +79,7 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
       }
       if (!signal.aborted) {
         if (!bars.length) error("没有对应的已收盘 K 线");
-        else setData({ bars, source });
+        else {store?.put(replayKey,{bars,source},"chart");setData({ bars, source });}
       }
     }
     void fetchBars().catch(() => {
@@ -93,6 +97,11 @@ function OpenChart({ p, close }: { p: Props; close: () => void }) {
     active,
   ]);
   const problem = live.empty ? "暂无已确认 K 线" : live.failed ? "行情读取失败" : failure;
+  const preview=!trade && !live.bars?.length && live.previous?.length && p.source;
+  if(!data&&replay)return <TradeChartPage {...p} frame="H4" bars={replay.bars} source={replay.source}
+    online={false} apply={undefined} actions={undefined} close={close} caption="上次记录" />;
+  if(preview)return <TradeChartPage {...p} frame="H4" bars={live.previous!} source={preview}
+    online={false} apply={undefined} actions={undefined} close={close} caption="上次记录" />;
   if (!data)
     return (
       <div role="status" className="trade-load">
@@ -269,6 +278,7 @@ export function ReplayChart({
   online: boolean;
   openChart(t: ArchivedTrade): void;
 }) {
+  const { api } = useTradingEnvironment();
   const [source, setSource] = useState("");
   const [zone, setZone] = useState("");
   const [choice, setChoice] = useState<ArchivedTrade>();

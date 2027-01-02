@@ -1,3 +1,5 @@
+import PlanValidation from "./PlanValidation";
+import { useTradingEnvironment } from "./environment";
 import { existingGuard, watchAdjustment } from "./watchAdjustment";
 import { RuleChoice } from "./RuleChoice";
 import { stopSummary } from "./StopFields";
@@ -15,10 +17,11 @@ import { ApiError, errorMessage } from "../../api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { displayTime } from "../displayTime";
-import { trading, type AmendmentReview, type PendingAmendment, type Plan, type Recipe, type Spec, type Step } from "./trading";
+import { type AmendmentReview, type PendingAmendment, type Plan, type Recipe, type Spec, type Step } from "./trading";
 import { price } from "./format";
 
 type Props = {
+  account:import("./trading").Account;
   continuousAvailable: boolean;
   focusModule?: string | null;
   footer?: HTMLDivElement | null;
@@ -30,7 +33,7 @@ type Props = {
   ruleContext?:RuleContext;
 };
 
-function ruleValues(step:Step) {
+export function ruleValues(step:Step) {
   const {intent:i,condition:c}=step;
   const share=i.original_fraction;
   const fraction=share && /^\d+(\.\d+)?$/.test(share)?Number((Number(share)*100).toFixed(8))+"%":share;
@@ -85,7 +88,8 @@ const messages: Record<string, string> = {
   UNSUPPORTED_RULE: "此计划包含暂不支持换版的规则",
 };
 
-export default function PlanAdjustment({ continuousAvailable, focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+export default function PlanAdjustment({ account, continuousAvailable, focusModule, footer,plan, accountId, accountIdentity, disabled, done, saved: onSaved, busyChanged, dirtyChanged, summary, attempt, remember, ruleContext}: Props) {
+  const { trading, now: businessNow } = useTradingEnvironment();
   const renewal = plan.state==="expired" && plan.workflow?.phase==="renewal";
   const pending = plan.approved_version !== plan.version && (!plan.workflow || !!plan.workflow.candidate_version);
   const [draft, setDraft] = useState<Plan | undefined>(attempt?.draft ?? (pending ? plan : undefined));
@@ -159,12 +163,12 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
   const holding = plan.broker_review?.orders.find(o => o.status === "position");
   const invalid = [guard,exit,duration,target].some(v => v && (!/^\d+(\.\d{1,8})?$/.test(v) || Number(v) <= 0)) ||
     (exit && (!/^\d+$/.test(share) || Number(share) < 1 || Number(share) > 100)) ||
-    (!untilFlat && !hours && (renewal || (baseSpec.expires_at??Infinity) <= Date.now())) || Number(duration) > 8760;
+    (!untilFlat && !hours && (renewal || (baseSpec.expires_at??Infinity) <= businessNow())) || Number(duration) > 8760;
   const hasChanges = watch ? guard || target : untilFlat || guard || exit || hours || extra.length;
   function candidate(): Spec {
     if(watch)return watchAdjustment(plan,guard,target);
     const term = untilFlat ? {management_end:"until_flat" as const, expires_at:null}
-      : hours ? {management_end:"fixed" as const, expires_at:Date.now()+Math.round(Number(hours)*3600000)} : {};
+      : hours ? {management_end:"fixed" as const, expires_at:businessNow()+Math.round(Number(hours)*3600000)} : {};
     if (renewal && (Object.keys(baseSpec.positions??{}).length || Object.keys(baseSpec.external??{}).length)) {
       const positions:Record<string,string>={};
       for(const alias of [...Object.keys(baseSpec.positions??{}),...Object.keys(baseSpec.external??{})]){
@@ -248,13 +252,14 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
   const excluded = watch && plan.broker_review?.orders.filter(o=>o.status==="pending").map(o=>"#"+o.ticket).join("、");
   const blocked = busy || disabled;
   const immediate = review?.immediate.length;
+  const deferred = !!review?.deferred_levels?.length;
   const [showProtection,setShowProtection] = useState(focusModule==="protection");
   const [showExit,setShowExit] = useState(focusModule==="exit");
   const actions = <footer className="trading-actions mobile-sheet-actions oms-actions">
       {draft && !uncertain && <Button disabled={busy} variant="outline" onClick={()=>editDraft(draft)}>返回调整</Button>}
       {!draft && <Button variant="outline" disabled={blocked || !!invalid || !hasChanges} onClick={() => void run("save")}>保存草稿</Button>}
       <Button disabled={blocked || (!draft && (!!invalid || !hasChanges))} onClick={() => void run(review ? "apply":"preview")}>
-        {uncertain ? "核对批准结果" : review ? "批准并应用" : "审阅修改"}</Button>
+        {uncertain ? "核对批准结果" : review ? deferred && !immediate ? "批准并等待行情" : "批准并应用" : "审阅修改"}</Button>
     </footer>;
   return <div className="mobile-trading plan-amend">
     <TradingCard>
@@ -267,7 +272,8 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
       {!renewal && !watch && !draft && <strong>{holding?.symbol} · #{holding?.ticket} · 有效止损 {holding?.sl}</strong>}
     </TradingCard>
     {draft ? <>
-      {review && <ReviewNotice tone={immediate?"warning":"info"} title={immediate?"生效后即可执行":"当前没有即时动作"}>
+      {review && <ReviewNotice tone={immediate||deferred?"warning":"info"} title={immediate?"生效后即可执行":deferred?"批准后等待行情":"当前没有即时动作"}>
+        {deferred && <p>有 {review.deferred_levels?.length} 条规则等待可交易报价。恢复后自动重新判断，达到条件可能立即执行。等待期间保留券商原止损。</p>}
         {review.steps.filter(s => s.state === "immediate").map(s =>
           <p key={s.step_id}>{s.alias && review.holdings?.[s.alias] && "#"+review.holdings[s.alias].ticket+" · "}{s.tp!=null ? "设置止盈 "+price(s.tp) : s.module === "protection" ? "收紧至 "+price(s.stop || review.entry) : "平仓 "+s.lots+" 手"}</p>)}
         {review.holdings ? Object.entries(review.holdings).map(([alias,h])=>
@@ -275,6 +281,7 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
           : <p>#{review.ticket} · 余仓 {price(review.lots)} 手 · 已成交入场不会重复执行</p>}</ReviewNotice>}
       {review && !watch && plan.approved_spec && <AmendmentChanges before={plan.approved_spec} after={draft.spec}/>}
       <ExitQueueReview queue={review?.exit_queue}/>
+      {review&&watch&&draft&&!uncertain&&<PlanValidation account={account} plan={draft} current candidate/>}
       {review && <section><strong>执行影响</strong><dl className="plan-sheet-facts">
         {review.steps.filter(s => s.module !== "entry").map(s => <div key={s.step_id}>
           <dt>{s.alias && review.holdings?.[s.alias] && "#"+review.holdings[s.alias].ticket+" · "}{s.state === "preserved" ? "保留原值" : s.state === "completed" ? "已完成" : s.change === "kept" ? "沿用" : "新增"} · {s.module === "protection" ? "保护" : "平仓"}</dt>
@@ -284,7 +291,7 @@ export default function PlanAdjustment({ continuousAvailable, focusModule, foote
             <small>{s.module === "exit" ? `平仓 ${price(s.lots)} 手 · 预计余仓 ${price(s.remaining_lots)} 手`
             : s.tp==null && (s.alias && review.holdings?.[s.alias] ?
               "当前止损 "+price(review.holdings[s.alias].sl)+(s.state==="completed"||s.state==="preserved"?" · 保留现有保护":" → 保本 "+price(s.stop || review.holdings[s.alias].entry))
-              : "当前止损 "+price(s.stop || review.entry))}</small></dd>
+              : (review.current_sl?"当前止损 "+price(review.current_sl)+" → ":"")+"目标止损 "+price(s.stop || review.entry))}</small></dd>
         </div>)}
         {review.removed?.map(id => <div key={id}><dt>移除</dt><dd>{id}</dd></div>)}
         <div><dt>管理至</dt><dd>{draft.spec.management_end==="until_flat"?"全部平仓":displayTime(draft.spec.expires_at)}</dd></div>

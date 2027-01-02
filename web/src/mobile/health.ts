@@ -14,6 +14,7 @@ export type RoleHealth = {
 export type HealthResponse = {
   build: BuildInfo;
   ntfy_configured?: boolean;
+  oms_development_simulation?:boolean;
   delivery_enabled?: boolean;
   roles: RoleHealth[];
 };
@@ -43,6 +44,7 @@ export function parseHealth(value: unknown): HealthResponse {
     }));
   return {
     build: parseBuild(row.build), roles,
+    oms_development_simulation: row.oms_development_simulation===true,
     ntfy_configured: typeof row.ntfy_configured === 'boolean' ? row.ntfy_configured : undefined,
     delivery_enabled: typeof row.delivery_enabled === 'boolean' ? row.delivery_enabled : undefined,
   };

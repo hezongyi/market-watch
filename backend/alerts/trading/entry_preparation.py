@@ -237,9 +237,16 @@ def review(db, acct, row, *, estimate=True):
 
                 quote = acct.snapshot.get("quotes", {}).get(first.intent.symbol) or {}
                 if (blockers(acct, at) or acct.snapshot.get("reconcile_next_snapshot")
-                        or not contract(acct, first.intent).get("trade_allowed")
-                        or not 0 <= at - quote.get("observed_at", 0) <= FRESH_MS):
-                    fail("REVIEW_CHANGED", "请等待账户、交易许可与当前品种报价核实后重新审阅")
+                        or not contract(acct, first.intent).get("trade_allowed")):
+                    fail("REVIEW_CHANGED", "请等待账户和交易许可核实后重新审阅")
+                if not 0 <= at - quote.get("observed_at", 0) <= FRESH_MS:
+                    from .entry_session import closed
+                    if (acct.identity["environment"] == "demo" and first.condition.signal
+                            and first.condition.signal.trend_pending_v1 and closed(db, acct, first, at)):
+                        result["deferred_entry"] = True
+                        result["immediate"] = [i for i in result["immediate"] if i != first.id]
+                    else:
+                        fail("REVIEW_CHANGED", "请等待当前品种报价核实后重新审阅")
             if watch_enabled(acct) and (estimate_row.get("estimate_unavailable")
                                         or not estimate_row.get("worst_risk") or not estimate_row.get("trend")):
                 fail("REVIEW_CHANGED", "当前投影或风险无法核实，请刷新后重新审阅")

@@ -1,13 +1,14 @@
+import { useTradingEnvironment } from "./environment";
 import { useEffect, useState } from "react";
 import { dateTimeInput, wallTimeCandidates } from "../../time/chartTime";
 import { displayTime, displayZone } from "../displayTime";
 import MobileSelect from "../MobileSelect";
 import { Input } from "../components/ui/input";
 import { Field, FieldLabel } from "../components/ui/field";
-import { trading } from "./trading";
 import { openingSummary, type OpeningChoice, type OpeningContext, type OpeningEstimate, type OpeningPolicy } from "./opening";
 
 export function useOpeningContext(account:string,symbol:string,enabled:boolean) {
+  const { trading } = useTradingEnvironment();
   const key=account+"/"+symbol;
   const [data,set]=useState<{key:string;value:OpeningContext}>();
   useEffect(()=>{

@@ -439,12 +439,11 @@ def touch_update(spec, facts, progress, started, at):
     return update
 
 
-def availability_phase(since, at, *, touch=False):
+def availability_phase(since, at):
     elapsed = at - since
     if elapsed >= GRACE_MS:
-        if touch:
-            return "watching", "reconnecting", "track"
-        return "processing", "interrupted", "track"
+        # The grace period controls notification, never management responsibility.
+        return "watching", "reconnecting", "track"
     return "watching", "recovering" if elapsed >= 30_000 else "unstable", "track"
 
 
@@ -860,6 +859,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
         # Older inspectors persisted a normal broker wait as an incident.
         if gap and gap["reason"] == "PENDING_ENTRY":
             gap = None
+        check = data
         interruption_reason = None
         since = gap["since"] if gap else at
         paused_managed = phase == "paused_managed"
@@ -867,12 +867,14 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             sources = tuple(sorted((b["composite_id"], b["revision_id"]) for b in bindings(spec)))
             if sources not in health:
                 health[sources] = supervision.unavailable(db, spec, acct.id)
-            check = data
-            if touch and data.get("reason") in {"QUOTE_STALE", "FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING"}:
+            if data.get("reason") == "QUOTE_STALE" or (
+                touch and data.get("reason") in {"FX_QUOTE_STALE", "ANALYSIS_INPUT_PENDING"}
+            ):
                 from .broker_sessions import status
                 from .session_exceptions import closure
-                symbol = spec["steps"][0]["intent"]["symbol"]
-                if (status(acct, symbol, at) or {}).get("phase") == "closed" or closure(db, acct, symbol, at):
+                symbols = {step["intent"]["symbol"] for step in spec["steps"]}
+                if symbols and all((status(acct, symbol, at) or {}).get("phase") == "closed"
+                                   or closure(db, acct, symbol, at) for symbol in symbols):
                     check = dict(data, reason="MARKET_CLOSED")
             if check.get("reason") != "MARKET_CLOSED" and data.get("reason") and any(
                 f.get("quality_reason") == data["reason"] and f.get("next_check") and not f.get("quality_review")
@@ -899,7 +901,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                             since = min(since, at - GRACE_MS)
                     if interruption_reason == "TARGET_UPDATE_PENDING":
                         since = min(since, update["overdue_since"])
-                    group, phase, action = availability_phase(since, at, touch=touch)
+                    group, phase, action = availability_phase(since, at)
                 else:
                     group, phase, action = "processing", "interrupted", "track"
         if not interruption_reason and gap and gap["reason"] in RECOVERABLE and group in ("watching", "ended"):
@@ -913,11 +915,12 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
                 evaluated = max(evaluated, update.get("evaluated_at") or 0)
             if group == "ended" or matched_pending or (gap.get("recovered_at") and
                                                        evaluated > gap["recovered_at"] and
-                                                       (not touch or (fresh and not any(s in ACTIVE for s in states)))):
+                                                       fresh and not any(s in ACTIVE for s in states)):
                 gap = None
-            else:
-                group, phase, action = availability_phase(since, at, touch=touch)
-                if group == "watching" and phase != "reconnecting":
+            elif not (gap["reason"] == "QUOTE_STALE" and check.get("reason") == "MARKET_CLOSED"):
+                # Keep a quote gap through confirmed closure until a fresh evaluation.
+                group, phase, action = availability_phase(since, at)
+                if phase != "reconnecting":
                     phase = "recovering"
 
         if (gap and gap["reason"] == "BROKER_ACTION_BLOCKED" and phase == "managed"
@@ -993,7 +996,7 @@ def read(db, acct, only=None, *, sample=None, plan_ids=None):
             watch_gap=gap,
             interruption=interruption_reason,
             interruption_since=since if interruption_reason else None,
-            reason_code=interruption_reason or data.get("reason") or phase,
+            reason_code=interruption_reason or check.get("reason") or phase,
             as_of=at,
             running=running,
             version=p.version,
