@@ -353,6 +353,13 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         with database.begin() as db:
             assert db.query(m.Command).count() == 4
             assert db.query(m.Assignment).count() == 3
+            from decimal import Decimal
+
+            from alerts.trading import watch_triggers
+            levels, _ = watch_triggers.read(db, service.account(db, account_id))
+            for i, order in enumerate(broker.snapshot()["orders"]):
+                expected = ((buy, Decimal("1.10400" if buy else "1.09600")),) if be and i != 1 else ()
+                assert levels[order["ticket"]] == expected
             view = workflow.read(db, service.account(db, account_id))[0]["workflow"]
             assert view["phase"] == ("managed" if be else "fixed_stop"), view
             if be:

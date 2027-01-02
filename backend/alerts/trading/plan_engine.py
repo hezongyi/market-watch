@@ -80,3 +80,82 @@ def evaluate(snapshot: EntrySnapshot, target: Target | None = None) -> Decision:
         if Decimal(part.price) != Decimal(target.price):
             return Decision("modify", index)
     return Decision("hold")
+
+
+def reached(above: bool, value: Decimal, threshold: Decimal) -> bool:
+    return value >= threshold if above else value <= threshold
+
+
+def improves_stop(buy: bool, current: Decimal, target: Decimal) -> bool:
+    return current <= 0 or (target > current if buy else target < current)
+
+
+def verified_flat(holdings: tuple[tuple[str, Decimal, bool], ...]) -> bool:
+    return bool(holdings) and all(
+        status == "closed" and remaining == 0 and not visible
+        for status, remaining, visible in holdings
+    )
+
+
+def assigned_steps(spec, pid):
+    positions = spec.get("positions") or {}
+    return [
+        step
+        for step in spec["steps"]
+        if not positions or (pid and positions.get(step["intent"].get("position_step")) == pid)
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class Level:
+    above: bool
+    threshold: Decimal
+    side: str
+    entry: Decimal | None = None
+    signed_risk: Decimal | None = None
+
+    def observed(self, quote: Decimal) -> Decimal:
+        return (quote - self.entry) / self.signed_risk if self.signed_risk else quote
+
+    def trigger(self):
+        if self.signed_risk:
+            return self.above == (
+                self.signed_risk > 0
+            ), self.entry + self.threshold * self.signed_risk
+        return self.above, self.threshold
+
+
+def level(order, kind, source, threshold):
+    buy = order["order_type"].startswith("buy")
+    args = kind == "at_or_above", Decimal(threshold), "bid" if buy else "ask"
+    if source != "mt4_r_v1":
+        return Level(*args)
+    stop = order.get("risk_sl", order["sl"])
+    if stop is None:
+        raise ValueError("未指定初始止损")
+    entry = Decimal(order["open_price"])
+    distance = entry - Decimal(stop)
+    if not distance or (distance > 0) != buy:
+        raise ValueError("无法确定初始风险距离")
+    return Level(*args, entry, distance)
+
+
+def protection_levels(spec, scope, pid, anchor):
+    """A scoped grant never changes the terms for a late fill or an unfilled sibling."""
+    if scope and pid and pid in (scope.get("positions") or {}).values():
+        spec = scope
+    for step in assigned_steps(spec, pid):
+        if step["intent"].get("sl_policy") != "entry_break_even_v1":
+            continue
+        c = step["condition"]
+        if c["kind"] in {"at_or_above", "at_or_below"}:
+            yield level(anchor, c["kind"], c["source"], c["threshold"]).trigger()
+
+
+def closed_bar_hit(kind, value, threshold):
+    return {
+        "close_above": value >= threshold,
+        "close_below": value <= threshold,
+        "line_above": value > threshold,
+        "line_below": value < threshold,
+    }[kind]

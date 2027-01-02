@@ -56,6 +56,20 @@ def prices(orders, target):
             assert Decimal(order[key]) == Decimal(value), (key, order[key], value)
 
 
+def assert_phase(snapshot, index):
+    orders = snapshot["orders"]
+    if index == 2:
+        assert not orders and len(snapshot["history"]) == 3
+        return
+    assert len(orders) == 3 and all(o["status"] == "position" for o in orders)
+    assert all(
+        Decimal(o["sl"]) == Decimal("1.10000" if index == 0 else o["open_price"]) for o in orders
+    )
+
+
+BIDS = ("1.09800", "1.09550", "1.09190")
+
+
 @pytest.mark.parametrize("slope", [False, True])
 @pytest.mark.parametrize("history", ["full", "gap", "recent"])
 @pytest.mark.parametrize("channel", ["http", "simulation", "quick", "strict", "estimate"])
@@ -110,6 +124,18 @@ def test_entrypoint(setup_watch, channel, history, slope):
             assert not review["issues"] and Decimal(review["steps"][0]["price"]) == target
             op("activate", activation(draft, review))
             prices(out["state"]["snapshot"]["orders"], target)
+            if not slope and history == "full":
+                for i, bid in enumerate(BIDS):
+                    t = out["checkpoint"]["at"]
+                    out = execute(
+                        dict(
+                            action="advance",
+                            checkpoint=out["checkpoint"],
+                            page=dict(page, at=t + 60000, bars=[bar(t, bid)]),
+                        )
+                    )
+                    assert "blocked" not in out and "error" not in out
+                    assert_phase(out["state"]["snapshot"], i)
     else:
         if channel == "http":
             with rt.factory.begin() as db:
@@ -147,6 +173,13 @@ def test_entrypoint(setup_watch, channel, history, slope):
             prices(rt.terminal.snapshot()["orders"], target)
             with rt.factory.begin() as db:
                 assert db.query(m.Command).count() == 3
+            if not slope and history == "full":
+                for i, bid in enumerate(BIDS):
+                    rt.tape.advance(rt.tape.at + 60000)
+                    rt.tape.quote("EURUSD", bid, str(Decimal(bid) + Decimal("0.00010")))
+                    rt.terminal.match("EURUSD", Decimal(bid), Decimal(bid) + Decimal("0.00010"))
+                    rt.pump()
+                    assert_phase(rt.terminal.snapshot(), i)
             return
     assert not rt.terminal.snapshot()["orders"]
     with rt.factory.begin() as db:

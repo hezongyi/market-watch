@@ -79,3 +79,72 @@ def test_independent_entry_replay():
         assert evaluate(facts) == evaluate(facts, target)
     flat = replace(entry, parts=(Part("closed"), Part("cancelled"), Part("unsent")))
     assert evaluate(flat).action == "verify_flat"
+
+
+@pytest.mark.parametrize("buy", [True, False])
+def test_level_matches_ticket_specific_r_and_scope(buy):
+    from alerts.trading.plan_engine import improves_stop, protection_levels
+    from alerts.trading.position_watch import level_observation
+
+    def terms(r):
+        return dict(
+            steps=[
+                dict(
+                    intent=dict(sl_policy="entry_break_even_v1", position_step="a"),
+                    condition=dict(kind="at_or_above", source="mt4_r_v1", threshold=r),
+                )
+            ]
+        )
+
+    base, scope = terms("1"), dict(terms("2"), positions={"a": "A"})
+    for pid, entry, expected in [
+        ("A", "100", "104" if buy else "96"),
+        ("B", "101", "103" if buy else "99"),
+        (None, "101", "103" if buy else "99"),
+    ]:
+        order = dict(
+            order_type="buy" if buy else "sell",
+            open_price=entry,
+            sl=str(int(entry) + (-2 if buy else 2)),
+        )
+        assert list(protection_levels(base, scope, pid, order)) == [(buy, Decimal(expected))]
+        condition = SimpleNamespace(**(scope if pid == "A" else base)["steps"][0]["condition"])
+        quote = dict(observed_at=1, bid=expected if buy else "999", ask="0" if buy else expected)
+        assert level_observation(order, quote, condition)
+        quote["bid" if buy else "ask"] = entry
+        assert not level_observation(order, quote, condition)
+        assert improves_stop(buy, Decimal(order["sl"]), Decimal(entry))
+        assert not improves_stop(buy, Decimal(expected), Decimal(entry))
+
+
+def test_verified_exit_requires_positive_closure_evidence():
+    from alerts.trading.plan_engine import closed_bar_hit, verified_flat
+
+    done = ("closed", Decimal(0), False)
+    assert verified_flat((done,))
+    assert not verified_flat(())
+    for bad in (
+        ("open", Decimal(0), False),
+        ("closed", Decimal(1), False),
+        ("closed", Decimal(0), True),
+    ):
+        assert not verified_flat((done, bad))
+    for direction in ("above", "below"):
+        assert closed_bar_hit("close_" + direction, 1, 1)
+        assert not closed_bar_hit("line_" + direction, 1, 1)
+
+
+def test_engine_and_minute_dependencies():
+    import ast
+    from pathlib import Path
+
+    from alerts.simulation import minute_model
+    from alerts.trading import plan_engine
+
+    tree = ast.parse(Path(plan_engine.__file__).read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert not node.level and node.module in {"typing", "dataclasses", "decimal"}
+        assert not isinstance(node, ast.Import)
+    source = Path(minute_model.__file__).read_text()
+    assert all(word not in source for word in ("workflow", "sl_policy", "m.Revision"))

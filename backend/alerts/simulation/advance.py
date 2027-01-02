@@ -5,21 +5,22 @@ from decimal import Decimal
 from ..composite_series import period
 from ..domain import Calendar, scheduled_open
 from ..storage import instant
-from ..trading import models as m
 from .example import HOUR
 
 TICK = Decimal("0.00001")
 
 
 def protective_level(runtime, ticket):
-    with runtime.factory.begin() as db:
-        pos = db.query(m.Position).filter_by(ticket=ticket, status="open").one()
-        assignment = db.query(m.Assignment).filter_by(position_id=pos.id, ended_at=None).one()
-        rev = db.get(m.Revision, (assignment.plan_id, assignment.version))
-        for step in rev.spec["steps"]:
-            if step["intent"].get("sl_policy") == "entry_break_even_v1":
-                return Decimal(step["condition"]["threshold"])
-    raise ValueError("No break-even threshold")
+    from .minute_model import rules
+
+    levels, _ = rules(runtime)
+    order = next(o for o in orders(runtime) if o["ticket"] == ticket)
+    matches = {
+        price for buy, price in levels.get(ticket, ()) if buy == (order["order_type"] == "buy")
+    }
+    if len(matches) != 1:
+        raise ValueError("No unique break-even threshold")
+    return matches.pop()
 
 
 def orders(runtime):

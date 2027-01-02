@@ -184,10 +184,10 @@ def resolve_position(db, acct, plan_id, version, intent):
         and intent.sl is not None
         and db.get(m.Revision, (plan_id, version)).spec.get("schema_version") == 2
     ):
-        direction = 1 if order["order_type"] == "buy" else -1
-        if (
-            Decimal(order["sl"]) > 0
-            and direction * (Decimal(payload["sl"]) - Decimal(order["sl"])) <= 0
+        from .plan_engine import improves_stop
+
+        if not improves_stop(
+            order["order_type"] == "buy", Decimal(order["sl"]), Decimal(payload["sl"])
         ):
             fail("ALREADY_PROTECTED", "已有止损优于或等于目标保护价")
     payload.pop("sl_policy", None)

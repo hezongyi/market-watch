@@ -192,9 +192,9 @@ def finish_flat(db, acct, plan):
         m.ConditionState.plan_id == plan.id, m.ConditionState.version == plan.approved_version))
         if c.evidence.get("transferred_to") and c.evidence.get("position_id")}
     positions = [p for p in positions if p.id not in moved]
-    if not positions or any(p.status != "closed" or Decimal(p.remaining_lots) != 0 for p in positions):
-        return False
-    if any(o["ticket"] in {p.ticket for p in positions} for o in acct.snapshot.get("orders", [])):
+    from .plan_engine import verified_flat
+    visible = {o["ticket"] for o in acct.snapshot.get("orders", [])}
+    if not verified_flat(tuple((p.status, Decimal(p.remaining_lots), p.ticket in visible) for p in positions)):
         return False
     plan.state = "completed"
     event(db, acct, "plan_completed", {"reason": "verified_flat", "positions": [p.id for p in positions]},

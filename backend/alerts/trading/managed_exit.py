@@ -433,8 +433,8 @@ def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
                     fail("ANALYSIS_INPUT_PENDING", "画线跨度内存在缺失或未确认 K 线")
             else:
                 level = Decimal(condition.threshold)
-            hit = {"close_above": value >= level, "close_below": value <= level,
-                   "line_above": value > level, "line_below": value < level}[kind]
+            from .plan_engine import closed_bar_hit
+            hit = closed_bar_hit(kind, value, level)
             if not hit:
                 return None
             evidence.update(threshold=str(level), price=str(value))
