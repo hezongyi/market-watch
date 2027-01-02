@@ -415,7 +415,8 @@ def preview_stop(db, acct, q):
             bound = q.rolling.model_copy(update=source.model_dump())
             managed_exit.check_trend_grid(bound.points, D(rule["tick_size"]))
             bars = managed_exit.candles_covering(db, bound, q.symbol, at, bound.points[0].start)
-            line = entry_signal.rolling_target(db, bound, bars, at, rule)
+            line = entry_signal.rolling_target(db, bound, bars, at, rule,
+                entry_signal.watch_history(db, acct, q.symbol, bound))
             evidence.update(trend=line, estimated_at=at)
             q = q.model_copy(update={"sizing": q.sizing.model_copy(update={"price": line["price"]})})
         return preview_budget(acct, q, evidence, at)

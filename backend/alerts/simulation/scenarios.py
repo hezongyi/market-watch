@@ -79,7 +79,7 @@ class Scenario(Runtime):
             raise ValueError("Invalid reserved exposure")
         self.engine = engine if engine is not None else create_engine("sqlite://")
         self.factory = sessionmaker(
-            self.engine, expire_on_commit=False, info={"simulation_feed": self.tape}
+            self.engine, expire_on_commit=False, info=self.tape.session_info()
         )
 
     def baseline(self):
@@ -323,6 +323,12 @@ def exercise(run, code):
             return result("failed", "券商挂单有效期或止盈不符")
         return result("passed", "分票、总量、持续有效及逐票保护一致")
     if code == "Q02":
+        from .current import rolling_issue
+
+        if issue := rolling_issue(run.data):
+            if any(frame["actions"] for frame in run.trace):
+                return result("failed", "历史缺口未通过核对时仍派发了交易动作")
+            return result("unknown", issue)
         source = run.spec["steps"][0]["condition"]["signal"]
         if source.get("multiplier"):
             return result("unknown", "缺少独立确认的 ATR 偏移序列")

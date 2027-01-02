@@ -173,7 +173,7 @@ def confirmed(db, cmd):
 
 def finish_flat(db, acct, plan):
     """A disappeared ticket alone is never proof of a full exit."""
-    from .service import event
+    from .events import event
 
     if acct.snapshot.get("reconcile_next_snapshot"):
         return False
@@ -192,9 +192,9 @@ def finish_flat(db, acct, plan):
         m.ConditionState.plan_id == plan.id, m.ConditionState.version == plan.approved_version))
         if c.evidence.get("transferred_to") and c.evidence.get("position_id")}
     positions = [p for p in positions if p.id not in moved]
-    if not positions or any(p.status != "closed" or Decimal(p.remaining_lots) != 0 for p in positions):
-        return False
-    if any(o["ticket"] in {p.ticket for p in positions} for o in acct.snapshot.get("orders", [])):
+    from .plan_engine import verified_flat
+    visible = {o["ticket"] for o in acct.snapshot.get("orders", [])}
+    if not verified_flat(tuple((p.status, Decimal(p.remaining_lots), p.ticket in visible) for p in positions)):
         return False
     plan.state = "completed"
     event(db, acct, "plan_completed", {"reason": "verified_flat", "positions": [p.id for p in positions]},
@@ -527,7 +527,7 @@ def restore_legs(db, acct, source, pos):
 def restore_missing_legacy_links(db,acct):
     """Repair only a legacy journal that uniquely proves today's exact remainder."""
     from ..capabilities.context import CapabilityError
-    from .management import remaining_position
+    from .order_positions import remaining_position
 
     for pos,source in db.execute(select(m.Position,m.Command).join(m.Command,
             (m.Command.id==m.Position.origin_key)&(m.Command.account_id==m.Position.account_id))
@@ -575,7 +575,7 @@ def settle_broker_exits(db, acct, snapshot):
     from ..storage import now_ms
     from .archive import broker_fact, natural_key, stamp
     from .domain import ACTIVE
-    from .service import event
+    from .events import event
 
     if (not snapshot.get("broker_online") or not snapshot.get("complete") or snapshot.get("errors")
             or snapshot.get("reconcile_next_snapshot") or not snapshot.get("history")):

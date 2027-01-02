@@ -10,6 +10,7 @@ from . import models as m
 from .domain import digest, fail
 from .order_target import managed_pending, rolling_entry
 from .supervision import require_runtime
+from .watch_policy import workflow_allowed
 
 START = "approve_and_start"
 
@@ -70,7 +71,8 @@ def reviewed_terms(acct, result):
 
 def preview(db, acct, row, ctx):
     result = entry_preparation.review(db, acct, row)
-    if ctx.workflow and not result["issues"] and acct.identity["environment"] == "demo":
+    if ctx.workflow and not result["issues"] and workflow_allowed(
+            acct, bool((result.get("summary") or {}).get("entry_policy"))):
         expiry = now_ms() + 300_000
         result["activation"] = {
             "expires": expiry,
@@ -81,7 +83,7 @@ def preview(db, acct, row, ctx):
 
 
 def start(db, acct, q, ctx):
-    if not ctx.workflow or acct.identity["environment"] != "demo":
+    if not ctx.workflow:
         fail("CLIENT_UPDATE_REQUIRED", "本账户暂未开放组合启动，请单独批准")
     if not acct.enabled:
         fail("ACCOUNT_DISABLED", "交易已关闭，可选择仅批准")
@@ -95,6 +97,8 @@ def start(db, acct, q, ctx):
     service.ensure_mutable(db, acct)
     row = service.plan(db, acct, q.plan_id, lock=True)
     revision, spec = entry_preparation.latest(db, row)
+    if not workflow_allowed(acct, spec.touch):
+        fail("CLIENT_UPDATE_REQUIRED", "当前账户未开放此类组合启动")
     replacing = replacement(db, acct, row, spec)
     if (
         ((row.state != "draft" or row.approved_version) and not replacing)
@@ -180,8 +184,12 @@ def change(db, acct, q):
                       version=row.approved_version, control_seq=state.sequence), plan_id=row.id)
         db.flush()
         return service.plan_view(db, row)
+    approved = db.get(m.Revision, (row.id, row.approved_version)) if row.approved_version else None
+    touch = bool(approved and approved.spec.get("entry_policy"))
+    reducing = (acct.identity["environment"] == "live" and touch
+                and q.control in {"pause_risk", "cancel_entry", "withdraw"})
     if (
-        acct.identity["environment"] != "demo"
+        not (reducing or workflow_allowed(acct, touch))
         or q.version != row.version
         or q.approved_version != row.approved_version
         or state.sequence != q.control_seq
@@ -320,7 +328,7 @@ def replacement(db, acct, row, spec):
     from .schemas import PlanSpec
 
     if (
-        acct.identity["environment"] != "demo"
+        not workflow_allowed(acct, spec.touch)
         or row.state not in {"active", "approved", "paused_entries"}
         or not row.approved_version
         or row.approved_version >= row.version

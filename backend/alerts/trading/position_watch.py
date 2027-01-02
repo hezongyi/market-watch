@@ -65,21 +65,17 @@ def attachment(db, acct, plan, spec):
 
 
 def level_observation(order, quote, condition):
-    sign = 1 if order["order_type"] == "buy" else -1
-    side = "bid" if sign == 1 else "ask"
+    from .plan_engine import level, reached
+
+    side = "bid" if order["order_type"] == "buy" else "ask"
     if not quote.get(side):
         fail("QUOTE_STALE", "等待获批报价侧")
-    value = Decimal(quote[side])
-    if condition.source == "mt4_r_v1":
-        stop = order.get("risk_sl", order["sl"])
-        if stop is None:
-            fail("ORIGINAL_R_UNKNOWN", "未指定初始止损")
-        risk = sign * (Decimal(order["open_price"]) - Decimal(stop))
-        if risk <= 0:
-            fail("ORIGINAL_R_UNKNOWN", "无法确定初始风险距离")
-        value = sign * (value - Decimal(order["open_price"])) / risk
-    limit = Decimal(condition.threshold)
-    hit = value >= limit if condition.kind == "at_or_above" else value <= limit
+    try:
+        rule = level(order, condition.kind, condition.source, condition.threshold)
+    except ValueError as exc:
+        fail("ORIGINAL_R_UNKNOWN", str(exc))
+    value = rule.observed(Decimal(quote[side]))
+    hit = reached(rule.above, value, rule.threshold)
     if hit:
         return {"price": str(value), "observed_at": quote["observed_at"],
                 "threshold": condition.threshold, "source": condition.source,
@@ -89,9 +85,9 @@ def level_observation(order, quote, condition):
 
 def reconcile_holding(db, acct, plan):
     from ..capabilities.context import CapabilityError
-    from .management import remaining_position
+    from .events import event
+    from .order_positions import remaining_position
     from .reconciliation import matches
-    from .service import event
 
     row = db.get(m.ConditionState, (plan.id, plan.approved_version, "holding"))
     if not row or not row.evidence.get("anchor"):

@@ -3,7 +3,9 @@
 from decimal import ROUND_FLOOR, Decimal
 
 from .domain import fail
-from .order_target import price
+from .market_inputs import HistoryPolicy, market_inputs
+from .pricing import check_pending_side as check_pending_side
+from .pricing import price, rolling_price
 
 
 def threshold(base, direction, rule, *, atr=None, multiplier=None):
@@ -199,22 +201,28 @@ def trend_threshold(db, source, bar, line, at):
     return value
 
 
-def rolling_target(db, source, bars, at, rule):
+def watch_history(db, acct, symbol, source):
+    from .watch_policy import enabled
+
+    policy = market_inputs(db).policy
+    return (enabled(acct) and symbol in {"EURUSD", "USDCAD"}
+            and source.calendar == "ny17" and source.timeframe in {"H1", "H4", "D1"}
+            and not source.multiplier and policy is not HistoryPolicy.STRICT)
+
+
+def rolling_target(db, source, bars, at, rule, observed=False):
     """Project exactly one trading bar beyond the last confirmed observation."""
     from .managed_exit import trend_price, trend_window
 
-    rows, _ = trend_window(db, source, bars, source.points, at)
+    gaps = [] if observed else None
+    rows, _ = trend_window(db, source, bars, source.points, at, history_gaps=gaps)
     level = trend_price(rows, source.points, project_next=True)
     if level is None or level <= 0:
         fail("DRAWING_BINDING_CHANGED", "当前趋势线投影须大于零")
     bar = rows[-1]
     require_close_tail(db, source, {"bar": bar})
     raw = trend_threshold(db, source, bar, level, at)
-    target = price(raw, rule, up=source.direction == "above")
-    if Decimal(target) <= 0:
-        fail("PRICE_STEP", "挂单目标必须为正")
-    return dict(price=target, line=format(level, "f"), offset=format(raw - level, "f"),
-                reference_end=bar["end"], revision_id=source.revision_id)
+    return rolling_price(level, raw, rule, source.direction, bar["end"], source.revision_id, gaps)
 
 
 def trend_cross(db, source, symbol, end, at, rule):
@@ -286,7 +294,7 @@ def bind(db, acct, step, body, at, plan_id=None):
 
         bars = candles_covering(db, source, symbol, at, source.points[0].start)
         if source.trend_pending_v1:
-            body["intent"]["price"] = rolling_target(db, source, bars, at, contract(acct, step.intent))["price"]
+            body["intent"]["price"] = rolling_target(db, source, bars, at, contract(acct, step.intent), watch_history(db, acct, symbol, source))["price"]
             return
         rows, level = trend_window(db, source, bars, source.points, at, drawing=True)
         check_latest_period(db, source, rows[-1], at)
@@ -332,8 +340,8 @@ def require_close_tail(db, source, sample):
     last = next(iter(reversed(list(scheduled_bars(db, minute, bar["start"], bar["end"])))), None)
     if not last:
         fail("ANALYSIS_INPUT_PENDING", "等待尾分钟日历确认")
-    feed = db.info.get("simulation_feed")
-    if feed is not None and db.get_bind().dialect.name == "sqlite":
+    feed = market_inputs(db).feed
+    if feed is not None:
         from ..storage import CompositeRevision
 
         revision = db.get(CompositeRevision, source.revision_id)
@@ -763,19 +771,6 @@ def summary(spec):
     return dict(**({"quality":quality} if quality else {}),basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
                 trigger="close" if close else "intrabar", deadline=spec.get("entry_deadline"),
                 text=f"{frame+' ' if frame else ''}{trigger} {level} · {execution}{action}")
-
-
-def check_pending_side(payload, quote, at):
-    from .domain import FRESH_MS
-
-    kind = payload["order_type"]
-    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
-        fail("QUOTE_STALE", "等待券商报价")
-    market = Decimal(quote["ask" if kind.startswith("buy") else "bid"])
-    target = Decimal(payload["price"])
-    if ((kind in {"buy_limit", "sell_stop"} and market <= target)
-            or (kind in {"buy_stop", "sell_limit"} and market >= target)):
-        fail("ENTRY_LEVEL_PASSED", "报价已到达或越过挂单价，请重新审阅")
 
 
 def verify_capture_reference(db, source, signal, at):

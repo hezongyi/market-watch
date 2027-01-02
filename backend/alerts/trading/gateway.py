@@ -93,13 +93,7 @@ def bridge_router(*, dedicated=False):
             bridge.fence(acct, generation)
             bridge.expire_commands(db, acct)
             outgoing = bridge.dispatch(db, acct, generation)
-            uncertain = list(
-                db.scalars(
-                    select(m.Command.id).where(
-                        m.Command.account_id == account_id, m.Command.state == "unknown"
-                    )
-                )
-            )
+            uncertain = bridge.pending_queries(db, acct)
             repair = (
                 minute_recovery.issue(db, acct, now_ms(), allowed=settings.oms_recovery_pairs)
                 if requested and not outgoing and not uncertain and not db.scalar(

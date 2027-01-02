@@ -4,7 +4,7 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from ..storage import now_ms
-from . import commands, group_exit, management, portions, service
+from . import commands, group_exit, order_positions, portions, service
 from . import models as m
 from .domain import check_intent, digest, fail
 from .revisions import owner
@@ -58,7 +58,7 @@ def review(db, acct, q, *, approve=False):
         from .handoff import verified_order
         verified_order(db, acct, pos)
     intent = step.intent.model_copy(update={"position_step":item["alias"], "lots":item["close_lots"]})
-    payload = management.resolve_position(db, acct, plan.id, q.version, intent)
+    payload = order_positions.resolve_position(db, acct, plan.id, q.version, intent)
     if payload["ticket"] != item["ticket"] or Decimal(payload["lots"]) != Decimal(item["close_lots"]):
         fail("POSITION_CHANGED", "目标持仓已变化")
     check_intent(acct, payload, at, risk_limit=spec.max_account_risk_usd)

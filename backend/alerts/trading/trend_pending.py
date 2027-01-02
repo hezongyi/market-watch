@@ -9,10 +9,10 @@ from .entry_session import check_pending_window, require_pending
 from .order_target import budget_entry, contract
 
 
-def projection(db, acct, step, at):
+def projection(db, acct, step, at, observed=False):
     source = step.condition.signal
     bars = managed_exit.candles_covering(db, source, step.intent.symbol, at, source.points[0].start)
-    return entry_signal.rolling_target(db, source, bars, at, contract(acct, step.intent))
+    return entry_signal.rolling_target(db, source, bars, at, contract(acct, step.intent), observed)
 
 
 def check_projection(spec, step, line):
@@ -71,12 +71,25 @@ def target(db, acct, plan, spec, step, at, live=None):
     require_current(acct, step.intent.order_type, at, gtc=spec.touch)
     require_pending(db, acct, step, at, gtc=spec.touch)
     comparison = entry_signal.verify_source(db, acct, step, at)
-    line = projection(db, acct, step, at)
+    from .entry_preparation import prepared
+    grant = prepared(db, plan) if spec.touch else None
     if spec.touch:
-        from .entry_preparation import prepared
-        grant = prepared(db, plan)
-        if grant and grant.value.get("watch_v1"):
-            check_projection(spec, step, line)
+        started = grant.value.get("started_at") if grant and isinstance(grant.value, dict) else None
+        if type(started) is not int or not 0 < started <= at:
+            fail("NOT_APPROVED", "缺少有效值守起点，请核对原计划")
+    from .execution_inputs import HISTORY_MISSING, ApprovedHistory
+    try:
+        history = ApprovedHistory.read(grant.value if grant else {})
+    except ValueError:
+        fail("ANALYSIS_INPUT_PENDING", "审批历史缺口记录无效，请核对原计划")
+    if (not history.bound and grant and grant.value.get("watch_v1")
+            and entry_signal.watch_history(db, acct, step.intent.symbol, source)):
+        fail("ANALYSIS_INPUT_PENDING", HISTORY_MISSING)
+    line = projection(db, acct, step, at, history.bound)
+    if issue := history.issue(line.get("history_gaps")):
+        fail("ANALYSIS_INPUT_PENDING", issue)
+    if grant and grant.value.get("watch_v1"):
+        check_projection(spec, step, line)
     start, end = capture_period(at, source.timeframe, source.calendar)
     deadline = min(at + 30000, end, until or end)
     payload = step.intent.model_dump(mode="json", exclude_unset=True)
@@ -164,7 +177,7 @@ def estimate(db, acct, spec, step, at):
         tp=intent.tp,
     )
     try:
-        line = projection(db, acct, step, at)
+        line = projection(db, acct, step, at, spec.touch and entry_signal.watch_history(db, acct, intent.symbol, step.condition.signal))
         from .watch_policy import enabled
         if spec.touch and enabled(acct):
             check_projection(spec, step, line)

@@ -157,7 +157,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
     monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a, **kw: None)
     monkeypatch.setattr(entry_signal, "verify_source", lambda *a: {"bid": "1.10000"})
     line = {"price": "1.10200" if buy else "1.09800", "reference_end": 1}
-    monkeypatch.setattr(trend_pending, "projection", lambda *a: line.copy())
+    monkeypatch.setattr(trend_pending, "projection", lambda *a: dict(line, history_gaps=[]) if len(a) > 4 and a[4] else line.copy())
     broker.broker_time = "2026.12.31 10:00:00"  # Native timestamp required for history matching.
     body = trend("buy_stop" if buy else "sell_stop")
     first = body["steps"][0]
@@ -353,6 +353,13 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
         with database.begin() as db:
             assert db.query(m.Command).count() == 4
             assert db.query(m.Assignment).count() == 3
+            from decimal import Decimal
+
+            from alerts.trading import watch_triggers
+            levels, _ = watch_triggers.read(db, service.account(db, account_id))
+            for i, order in enumerate(broker.snapshot()["orders"]):
+                expected = ((buy, Decimal("1.10400" if buy else "1.09600")),) if be and i != 1 else ()
+                assert levels[order["ticket"]] == expected
             view = workflow.read(db, service.account(db, account_id))[0]["workflow"]
             assert view["phase"] == ("managed" if be else "fixed_stop"), view
             if be:

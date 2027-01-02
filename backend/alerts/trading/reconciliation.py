@@ -183,7 +183,7 @@ def carry_fees(acct, snapshot, commands, rates):
 
 
 def record_snapshot(db, acct, snapshot, *, check_protection=True):
-    from .service import event
+    from .events import event
 
     if not snapshot["complete"] or snapshot["errors"] or not snapshot["broker_online"]:
         return

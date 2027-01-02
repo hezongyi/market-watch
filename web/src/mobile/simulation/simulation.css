@@ -98,3 +98,16 @@
   flex: none;
   min-height: 0;
 }
+
+.practice-home label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+}
+.practice-home input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  flex: none;
+}

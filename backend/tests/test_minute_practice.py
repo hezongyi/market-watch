@@ -153,3 +153,152 @@ def test_reopen_rechecks_before_intraminute_touch(monkeypatch):
     )
     assert blocked["at"] == START and actions == ["roll B"]
     assert other["status"] == "pending"
+
+
+def test_optional_gap_resume_keeps_only_observed_quotes():
+    page = dict(
+        symbol="EURUSD",
+        balance=10000,
+        at=START,
+        model=MODEL,
+        bars=[bar(START - 180000), bar(START - 60000)],
+    )
+    first = execute(dict(action="create", page=page))
+    step = dict(at=START + 120000, bars=[bar(START, "1.10100")], allow_gaps=True)
+    # A later page cannot change the strict session policy.
+    strict = execute(dict(action="advance", checkpoint=first["checkpoint"], page=step))
+    assert strict["blocked"]["at"] == START + 60000
+    initial = execute(dict(action="create", page=dict(page, allow_gaps=True)))
+    checkpoint = initial["checkpoint"]
+    assert checkpoint["practice"]["gaps"]["prefix"]["minutes"] == 1
+    for end, bars, count in [
+        (120000, step["bars"], 1),
+        (240000, [], 3),
+        (300000, [bar(START + 240000, "1.10200")], 3),
+    ]:
+        result = execute(
+            dict(action="advance", checkpoint=checkpoint, page=dict(at=START + end, bars=bars))
+        )
+        assert "blocked" not in result
+        checkpoint = result["checkpoint"]
+        assert checkpoint["at"] == START + end
+        assert checkpoint["practice"]["gaps"]["play"]["minutes"] == count
+        quote = checkpoint["quotes"]["EURUSD"]
+        assert quote["observed_at"] == START + (60000 if end < 300000 else end)
+        assert result["state"]["snapshot"]["quotes"]["EURUSD"]["bid"] == quote["bid"]
+        assert not result["actions"]
+
+
+def test_mvp001_h4_short_over_old_anchor_and_minute_gap():
+    """Synthetic regression, no broker data. Same order lifecycle as MVP-001."""
+    from alerts.composite_series import period
+
+    start = period(START, "H4", "ny17")[0]
+    anchors = [start - n * 24 * HOUR for n in (14, 7)]
+    bars = [
+        bar(a + i * 60000, low="1.09800") for a in [*anchors, start - 4 * HOUR] for i in range(240)
+    ]
+    page = dict(symbol="EURUSD", balance=10000, at=start, model=MODEL, bars=bars, allow_gaps=True)
+    out = execute(dict(action="create", page=page))
+    spec = example(False)
+    entry = spec["steps"][0]
+    entry["condition"]["signal"].update(
+        timeframe="H4", points=[dict(start=a, field="low", price="1.09800") for a in anchors]
+    )
+
+    def act(action, page=None, **params):
+        nonlocal out
+        out = execute(dict(action=action, params=params, checkpoint=out["checkpoint"], page=page))
+        assert "error" not in out and "blocked" not in out, out.get("error") or out.get("blocked")
+        return out["result"]
+
+    draft = act("save", spec=spec, expected_version=0, idempotency_key="draft")
+    review = act("preview", plan_id=draft["id"])
+    assert not review["issues"], review["issues"]
+    auth = review["activation"]
+    act(
+        "activate",
+        plan_id=draft["id"],
+        version=1,
+        digest=draft["digest"],
+        idempotency_key="start",
+        token=auth["token"],
+        expires=auth["expires"],
+    )
+    assert len(out["state"]["snapshot"]["orders"]) == 3
+    act(
+        "advance",
+        page=dict(at=start + 180000, bars=[bar(start, "1.09800"), bar(start + 120000, "1.09550")]),
+    )
+    orders = out["state"]["snapshot"]["orders"]
+    assert len(orders) == 3 and all(o["sl"] == o["open_price"] for o in orders)
+    act("advance", page=dict(at=start + 240000, bars=[bar(start + 180000, "1.09190")]))
+    assert out["checkpoint"]["practice"]["gaps"]["play"]["minutes"] == 1
+    assert not out["state"]["snapshot"]["orders"]
+    assert len(out["state"]["snapshot"]["history"]) == 3
+    assert out["state"]["plans"][0]["state"] == "completed"
+
+
+def test_practice_window_and_estimate_permission(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    from alerts.capabilities.context import CapabilityError
+    from alerts.simulation import playback
+
+    version = SimpleNamespace(start=0, end=START, cursor=START)
+    monkeypatch.setattr(playback, "verify", lambda *_: (version, "EURUSD"))
+    windows = []
+
+    def prices(db, v, left, right):
+        windows.append((left, right))
+        return [bar(right - 60000)]
+
+    monkeypatch.setattr(playback, "prices", prices)
+    params = dict(source="history", balance=10000, frame="H4", at=START)
+    q = SimpleNamespace(action="create", params=params)
+    _, page = playback.prepare(None, q, {})
+    assert not page["allow_gaps"]
+    params["allow_gaps"] = True
+    with pytest.raises(CapabilityError):
+        playback.prepare(None, q, {})
+    params["model"] = MODEL
+    _, page = playback.prepare(None, q, {})
+    assert page["allow_gaps"]
+    assert windows == [(START - 28 * playback.DAY, START)] * 2
+
+
+def test_practice_route_carries_explicit_estimate_policy(database, monkeypatch):
+    from types import SimpleNamespace
+
+    from alerts.simulation import playback
+    from alerts.trading.api import router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    version = SimpleNamespace(start=0, end=START, cursor=START)
+    monkeypatch.setattr(playback, "verify", lambda *_: (version, "EURUSD"))
+    monkeypatch.setattr(playback, "prices", lambda *args: [bar(START - 60000)])
+    app = FastAPI()
+    app.include_router(router(lambda: "fixture"))
+    params = dict(
+        source="history", balance=10000, frame="H1", at=START, model=MODEL, allow_gaps=True
+    )
+    request = dict(action="create", version=0, idempotency_key="estimated", params=params)
+    with TestClient(app) as client:
+        path = "/api/trading/practice"
+        response = client.post(path, json=request)
+        assert response.status_code == 200, response.text
+        ids = {k: response.json()[k] for k in ("session_id", "account_id")}
+        view = (
+            client.post(
+                path, json=dict(**ids, action="inspect", version=0, idempotency_key="inspect")
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert view["playback"]["allow_gaps"] is True and view["playback"]["model"] == MODEL
+        for invalid in (dict(params, model=None), dict(params, allow_gaps=1)):
+            bad = dict(request, idempotency_key="bad", params=invalid)
+            assert client.post(path, json=bad).status_code == 409
+        assert client.post("/api/trading/simulations", json=request).status_code == 403

@@ -2,11 +2,10 @@
 
 from decimal import Decimal
 
-from sqlalchemy import select
-
 from .. import storage as st
 from ..domain import Calendar, scheduled_open
-from ..trading import models as m
+from ..trading.plan_engine import assigned_steps as assigned_steps
+from ..trading.plan_engine import improves_stop, reached
 from .playback import load_prefix
 
 MODEL = "eurusd-m1-v1"
@@ -41,9 +40,9 @@ def transition(bar, orders, protections):
         if tp and (high + offset >= tp if buy else low + offset <= tp):
             hits.add(("tp", max(first, tp - offset) if buy else min(first, tp - offset)))
         for side, threshold in protections.get(o["ticket"], ()):
-            if side != buy or (not pending and sl and (sl >= entry if buy else sl <= entry)):
+            if side != buy or (not pending and not improves_stop(buy, sl, entry)):
                 continue
-            if high + offset >= threshold if buy else low + offset <= threshold:
+            if reached(side, (high if buy else low) + offset, threshold):
                 if low + offset <= entry if buy else high + offset >= entry:
                     return None, "保本触发与回撤的顺序无法判断"
                 hits.add(
@@ -57,15 +56,6 @@ def transition(bar, orders, protections):
     return next(iter(hits))[1] if hits else None, None
 
 
-def assigned_steps(spec, pid):
-    positions = spec.get("positions") or {}
-    return [
-        step
-        for step in spec["steps"]
-        if not positions or (pid and positions.get(step["intent"].get("position_step")) == pid)
-    ]
-
-
 def terms(orders):
     return {
         order["ticket"]: tuple(order.get(k) for k in ("status", "lots", "open_price", "sl", "tp"))
@@ -74,40 +64,16 @@ def terms(orders):
 
 
 def rules(runtime):
-    from ..trading import service, watch_scope, workflow
+    from ..trading import service, watch_triggers
     from .example import ACCOUNT
 
-    protections = {}
-    waiting = False
     with runtime.factory.begin() as db:
-        positions = {
-            p.ticket: p.id
-            for p in db.scalars(select(m.Position).where(m.Position.status == "open"))
-        }
-        for row in workflow.read(db, service.account(db, ACCOUNT)):
-            wf = row["workflow"]
-            plan = db.get(m.Plan, row["id"])
-            if not plan.approved_version or wf["group"] == "ended":
-                continue
-            tickets = wf["watch_orders"]
-            waiting |= not tickets or wf["group"] != "watching"
-            spec = db.get(m.Revision, (plan.id, plan.approved_version)).spec
-            scope = watch_scope.current(db, plan)
-            for order in tickets:
-                ticket = order["ticket"]
-                pid = positions.get(ticket)
-                effective = (
-                    scope.spec
-                    if scope and pid and pid in scope.spec["positions"].values()
-                    else spec
-                )
-                steps = assigned_steps(effective, pid)
-                protections[ticket] = [
-                    (s["condition"]["kind"] == "at_or_above", Decimal(s["condition"]["threshold"]))
-                    for s in steps
-                    if s["intent"].get("sl_policy") == "entry_break_even_v1"
-                ]
-    return protections, waiting
+        return watch_triggers.read(db, service.account(db, ACCOUNT))
+
+
+def record_gap(practice, t, phase):
+    stats = practice.setdefault("gaps", {}).setdefault(phase, {"first": t, "minutes": 0})
+    stats.update(last=t, minutes=stats["minutes"] + 1)
 
 
 def advance(runtime, page):
@@ -115,7 +81,7 @@ def advance(runtime, page):
     actions = []
     protections, waiting = rules(runtime)
 
-    def stop(t, reason):
+    def sync_quote(t):
         from .example import heartbeat, sync
 
         q = tape.quotes["EURUSD"]
@@ -124,6 +90,9 @@ def advance(runtime, page):
         with runtime.factory.begin() as db:
             heartbeat(db)
             sync(db, runtime.terminal)
+
+    def stop(t, reason):
+        sync_quote(t)
         return actions, dict(at=t, reason=reason)
 
     bars = {b["start"]: b for b in page["bars"]}
@@ -132,6 +101,12 @@ def advance(runtime, page):
         if not scheduled_open(st.instant(t), Calendar.NY17):
             if bar:
                 return stop(t, "行情与交易时段冲突，无法判断")
+            tape.advance(t + MINUTE)
+            continue
+        if not bar and getattr(tape, "allow_gaps", False):
+            if t - MINUTE in bars:
+                sync_quote(t)
+            record_gap(runtime.practice, t, "play")
             tape.advance(t + MINUTE)
             continue
         if not bar:

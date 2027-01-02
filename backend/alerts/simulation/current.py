@@ -9,6 +9,7 @@ from ..trading import models as m
 from ..trading import schemas as s
 from ..trading.domain import digest
 from ..trading.entry_preparation import prepared
+from ..trading.execution_inputs import ApprovedHistory
 from .example import ACCOUNT
 
 # New ORM columns and unrecognized JSON extensions never enter the frozen input.
@@ -42,7 +43,7 @@ previous_ticket remaining_ticket tickets pending_tickets expected_order_hash dir
 )
 
 
-def capture(db, acct, row, data, *, namespace=""):
+def capture(db, acct, row, data, *, namespace="", quick=False):
     from ..capabilities.context import CapabilityError
     from ..trading.watch_scope import current
 
@@ -151,6 +152,27 @@ def capture(db, acct, row, data, *, namespace=""):
         records = facts[table.__tablename__] = []
         for item in items:
             fields = {k: clean(getattr(item, k), k) for k in TABLES[table].split()}
+            if table is Preference and "history_gaps" in item.value:
+                try:
+                    fields["value"].update(ApprovedHistory.read(item.value).fields())
+                except (ValueError, TypeError):
+                    from ..trading import touch
+
+                    issue = "审批历史缺口记录无效，请核对原计划"
+                    progress = touch.progress(db, acct, row) if quick else None
+                    parts = progress["orders"] if progress else []
+                    held = {p.ticket for p in positions if p.status == "open"}
+                    if (
+                        not held
+                        or not parts
+                        or held != tickets.intersection(by_ticket)
+                        or any(p["status"] not in {"position", "closed"} for p in parts)
+                        or held != {p["ticket"] for p in parts if p["status"] == "position"}
+                        or data["missing"]
+                    ):
+                        data["missing"].append(issue)
+                        return
+                    data["check"]["entry_history_issue"] = issue
             if table is m.Command:
                 fields["intent_hash"] = digest(fields["payload"])
                 fields["request_id"] = "simulation-" + fields["id"]
@@ -174,6 +196,17 @@ def capture(db, acct, row, data, *, namespace=""):
     )
 
     return tickets.intersection(by_ticket)
+
+
+def rolling_issue(data):
+    current = data.get("current")
+    check = data.get("check", {})
+    if not current or not check.get("watch_history"):
+        return None
+    basis = current["facts"][Preference.__tablename__][0]["value"]
+    return ApprovedHistory.read(basis).issue(
+        check.get("history_gaps"), required=basis.get("watch_v1")
+    )
 
 
 def restore(db, data, spec):

@@ -241,7 +241,8 @@ def review(db, acct, row, *, estimate=True):
                     fail("REVIEW_CHANGED", "请等待账户和交易许可核实后重新审阅")
                 if not 0 <= at - quote.get("observed_at", 0) <= FRESH_MS:
                     from .entry_session import closed
-                    if (acct.identity["environment"] == "demo" and first.condition.signal
+                    from .watch_policy import workflow_allowed
+                    if (workflow_allowed(acct, spec.touch) and first.condition.signal
                             and first.condition.signal.trend_pending_v1 and closed(db, acct, first, at)):
                         result["deferred_entry"] = True
                         result["immediate"] = [i for i in result["immediate"] if i != first.id]
@@ -413,11 +414,16 @@ def approve(db, acct, q, *, ctx=None):
                                        or spec.opening_policy_v3["choice"].get("dispatch_until") is not None):
             minimum = 7
         require_format(db, minimum)
+    basis = {}
+    if spec.touch and watch_enabled(acct):
+        trend = check["steps"][0].get("trend") or {}
+        if "history_gaps" in trend:
+            basis["history_gaps"] = trend["history_gaps"]
     revision.approved_at = at
     row.approved_version = row.version
     row.state = "approved"
     db.add(Preference(key=preference_key(row, row.version),
-                      value={"mode": mode(spec), **({"watch_v1": True} if watch_enabled(acct) else {}), "started_at": None, "pending_policy": "opening_policy_v3" if spec.opening_policy_v3 else "opening_policy_v2" if spec.opening_policy else "review_on_touch_v1"}))
+                      value={"mode": mode(spec), **basis, **({"watch_v1": True} if watch_enabled(acct) else {}), "started_at": None, "pending_policy": "opening_policy_v3" if spec.opening_policy_v3 else "opening_policy_v2" if spec.opening_policy else "review_on_touch_v1"}))
     db.flush()
     event(db, acct, "plan_approved", {"version": row.version, "digest": revision.digest,
           "approved_by": "mobile-session", "approval_channel": "session_csrf"}, plan_id=row.id)
@@ -429,6 +435,10 @@ def start(db, acct, row, spec, preparation):
 
     if row.state == "active":
         return plan_view(db, row)
+    if spec.touch and acct.identity["environment"] == "live":
+        from .watch_policy import live_watch
+        if not live_watch(acct) or not acct.enabled:
+            fail("TOUCH_UNAVAILABLE", "实盘触价值守授权或执行许可未开启")
     if row.state not in {"approved", "paused_entries", "stopped"}:
         fail("PLAN_STOPPED", "此计划无法启动值守")
     at = now_ms()

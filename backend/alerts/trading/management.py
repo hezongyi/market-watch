@@ -9,159 +9,14 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
 from .conditions import crossing
-from .domain import blockers, fail, order_hash, verified_stop
-from .exits import fractional_lots
+from .coordination import bound_position, ordered_candidates
+from .domain import blockers, fail, verified_stop
+from .events import event
 from .market_basis import level_quote
+from .order_positions import filled_order, position_origin, resolve_position
 from .order_target import entry_command
 from .schemas import PlanSpec, SubmitCommand
-from .service import event
 from .supervision import record
-
-
-def position_origin(db, acct, plan_id, version, step_id, *, filled=True):
-    state = db.get(m.ConditionState, (plan_id, version, step_id))
-    if state and state.evidence.get("anchor"):
-        return state.evidence["anchor"]
-    entry = entry_command(db, plan_id, version, step_id)
-    if not entry or entry.state != "succeeded" or not (entry.result or {}).get("order"):
-        fail("DEPENDENCY_PENDING", "Original entry has no confirmed broker quantity")
-    return filled_order(db, acct, entry) if filled else entry.result["order"]
-
-
-def remaining_position(db, plan_id, version, original, *, single_entry=False):
-    ticket, expected_lots = original["ticket"], Decimal(original["lots"])
-    # Walk only explicit broker-confirmed relationships. Never infer from comments.
-    revision = db.get(m.Revision, (plan_id, version))
-    version_filter = m.Command.version == version
-    if revision and revision.spec.get("schema_version") == 2:
-        version_filter = m.Command.version <= version
-    related = list(db.scalars(select(m.Command).where(m.Command.plan_id == plan_id,
-                          version_filter, m.Command.state == "succeeded").order_by(m.Command.updated_at, m.Command.id)))
-    consumed = set()
-    while True:
-        # MT4 may retain the ticket after several partial closes. Follow each
-        # receipt once, using the confirmed remainder quantity to order a chain
-        # even when two receipt timestamps have the same millisecond.
-        candidates = [c for c in related if c.id not in consumed and
-                      c.payload["action"] == "close" and c.payload.get("ticket") == ticket]
-        close = next((c for c in candidates if
-                      Decimal((c.result or {}).get("closed_lots", c.payload["lots"])) == expected_lots or
-                      ((c.result or {}).get("remaining_order") and
-                       Decimal(c.result["remaining_order"]["lots"]) == expected_lots -
-                       Decimal(c.result.get("closed_lots", c.payload["lots"])))), None)
-        if not close:
-            if candidates:
-                fail("TICKET_RELATION_UNKNOWN", "Close receipts do not form a verified quantity chain")
-            break
-        consumed.add(close.id)
-        result = close.result or {}
-        expected_lots -= Decimal(result.get("closed_lots", close.payload["lots"]))
-        if expected_lots <= 0:
-            fail("POSITION_CLOSED", "Original position has been fully consumed")
-        if not result.get("remaining_ticket") or not result.get("remaining_order"):
-            fail("TICKET_RELATION_UNKNOWN", "Partial-close remainder requires broker-confirmed linkage")
-        ticket = result["remaining_ticket"]
-        remainder = result["remaining_order"]
-        if (ticket != remainder["ticket"] or remainder["symbol"] != original["symbol"]
-                or remainder["order_type"] != original["order_type"].split("_")[0]
-                or Decimal(remainder["lots"]) != expected_lots):
-            fail("TICKET_RELATION_UNKNOWN", "Inconsistent broker-confirmed remainder")
-    if single_entry and any(c.payload["action"] == "close" and c.id not in consumed for c in related):
-        fail("TICKET_RELATION_UNKNOWN", "Unlinked close receipt in the original position chain")
-    return ticket, expected_lots, related
-
-
-def resolve_position(db, acct, plan_id, version, intent):
-    payload = intent.model_dump(mode="json", exclude_unset=True)
-    if not intent.position_step:
-        return payload
-    if acct.snapshot.get("reconcile_next_snapshot"):
-        fail("DEPENDENCY_PENDING", "等待券商快照核对上一笔指令")
-    original = position_origin(db, acct, plan_id, version, intent.position_step, filled=False)
-    state = db.get(m.ConditionState, (plan_id, version, intent.position_step))
-    if state and (state.evidence.get("handoff_id") or state.evidence.get("position_id")):
-        from .handoff import verified_order
-        from .revisions import owner
-
-        pos = db.get(m.Position, state.evidence["position_id"])
-        grant = owner(db, acct, pos.id)
-        if not grant or grant.plan_id != plan_id or grant.version != version:
-            fail("MANAGEMENT_CONFLICT", "管理权已转交")
-        baseline = verified_order(db, acct, pos)
-        ticket, expected_lots, related = pos.ticket, Decimal(pos.remaining_lots), []
-    else:
-        baseline = original
-        ticket, expected_lots, related = remaining_position(db, plan_id, version, original)
-    order = next((o for o in acct.snapshot.get("orders", []) if o["ticket"] == ticket), None)
-    statuses = {"pending"} if intent.action == "cancel" else (
-        {"pending", "position"} if intent.action == "modify" else {"position"})
-    if not order:
-        from .reconciliation import broker_review
-
-        facts = broker_review(acct, related)
-        if ticket not in facts["unmatched_tickets"] and any(o["ticket"] == ticket for o in facts["history"]):
-            fail("POSITION_CLOSED", "Broker history confirms the original position is closed")
-    if not order or order["status"] not in statuses:
-        fail("DEPENDENCY_PENDING", "Entry has not filled or its live position is not synchronized")
-    if Decimal(order["lots"]) != expected_lots:
-        if acct.snapshot.get("reconcile_next_snapshot"):
-            fail("DEPENDENCY_PENDING", "Waiting for broker snapshot after receipt")
-        fail("MANUAL_POSITION_CONFLICT", "Manual position change conflicts with original shares; no replacement entry")
-    expected = baseline
-    for cmd in related:
-        if cmd.payload.get("ticket") == ticket and cmd.payload["action"] == "modify" and (cmd.result or {}).get("order"):
-            expected = cmd.result["order"]
-        if (cmd.result or {}).get("remaining_ticket") == ticket:
-            expected = cmd.result["remaining_order"]
-    if expected["status"] == "pending" and order["status"] == "position":
-        from .reconciliation import matches
-
-        entry = entry_command(db, plan_id, version, intent.position_step)
-        if not entry or not matches(original, order, command_id=entry.id):
-            fail("DEPENDENCY_PENDING", "挂单成交缺少原指令的券商标记，等待核对")
-    if (order["symbol"] != original["symbol"] or order["order_type"] not in
-            {original["order_type"], original["order_type"].split("_")[0]}):
-        fail("MANUAL_POSITION_CONFLICT", "Position identity changed")
-    if (order["order_type"] == expected["order_type"] and
-            (order.get("open_time") or order["broker_time"]) != (expected.get("open_time") or expected["broker_time"])):
-        fail("MANUAL_POSITION_CONFLICT", "Ticket opening identity changed")
-    if any(Decimal(order[k]) != Decimal(expected[k]) for k in ("sl", "tp")):
-        if acct.snapshot.get("reconcile_next_snapshot"):
-            fail("DEPENDENCY_PENDING", "Waiting for broker snapshot after receipt")
-        fail("MANUAL_POSITION_CONFLICT", "Protection changed outside this approved management chain")
-    if (intent.action == "modify" and intent.tp is not None and intent.sl is None and intent.price is None
-            and Decimal(intent.tp) == Decimal(order["tp"])):
-        fail("ALREADY_PROTECTED", "券商止盈已与目标一致")
-    if intent.sl_policy == "entry_break_even_v1":
-        payload["sl"] = position_origin(db, acct, plan_id, version, intent.position_step)["open_price"]
-    if intent.sl_policy == "entry_break_even_v1" or (
-            intent.action == "modify" and intent.sl is not None
-            and db.get(m.Revision, (plan_id, version)).spec.get("schema_version") == 2):
-        direction = 1 if order["order_type"] == "buy" else -1
-        if Decimal(order["sl"]) > 0 and direction * (Decimal(payload["sl"]) - Decimal(order["sl"])) <= 0:
-            fail("ALREADY_PROTECTED", "已有止损优于或等于目标保护价")
-    payload.pop("sl_policy", None)
-    payload.pop("position_step", None)
-    fraction = payload.pop("original_fraction", None)
-    remaining = payload.pop("close_remaining", False)
-    payload.pop("small_share_policy", None)
-    payload.update(ticket=ticket, expected_order_hash=order_hash(order))
-    if remaining:
-        payload["lots"] = order["lots"]
-    elif fraction is not None:
-        rule = next(r for r in acct.snapshot["instruments"] if r["symbol"] == intent.symbol)
-        payload["lots"] = str(fractional_lots(Decimal(original["lots"]), expected_lots, intent, rule))
-    return payload
-
-
-def filled_order(db, acct, entry):
-    order = entry.result["order"]
-    if order["status"] == "position":
-        return order
-    fact = db.scalar(select(m.Event).where(m.Event.account_id == acct.id, m.Event.source_key == "fill:" + entry.id))
-    if not fact:
-        fail("DEPENDENCY_PENDING", "Pending entry has no confirmed fill")
-    return fact.payload["order"]
 
 
 def expiry_actions(db, acct, plan, spec, *, entry_closed, ended, capture):
@@ -218,33 +73,9 @@ def expiry_actions(db, acct, plan, spec, *, entry_closed, ended, capture):
     return pending_expiry
 
 
-def _bound_position(db, plan, spec, alias):
-    if not alias:
-        return None
-    if alias in spec.positions:
-        return spec.positions[alias]
-    state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
-    if state and state.evidence.get("position_id"):
-        return state.evidence["position_id"]
-    return None
-
-
-def _step_positions(db, plan, spec, step):
-    if step.condition.capture:
-        return {_bound_position(db, plan, spec, step.id)} - {None}
-    if step.module == "add":
-        return set()
-    if step.targets:
-        ids = {_bound_position(db, plan, spec, alias) for alias in step.targets}
-    else:
-        ids = {_bound_position(db, plan, spec, step.intent.position_step)}
-    return {pid for pid in ids if pid}
-
-
 def tick(db, acct):
-    from .bridge import expire_commands
     from .capture_management import inherited_stop, observe_prepared
-    from .commands import blocking
+    from .commands import blocking, expire_commands
     from .entry_preparation import WAITABLE, expire_unsent, prepared
     from .group_exit import awaiting_tp_clearance, interrupt_touch_exit
     from .group_exit import consume as consume_group
@@ -252,8 +83,8 @@ def tick(db, acct):
     from .managed_exit import evaluate, submit_trail, trail_candidate
     from .service import submit_command
 
-    expire_commands(db, acct)
     at = now_ms()
+    expire_commands(db, acct, at)
     execution_blocked = bool(blockers(acct, at))
     inflight_id = blocking(db, acct.id, include_waiting_entries=False)
     unknown = bool(inflight_id and db.get(m.Command, inflight_id).state == "unknown")
@@ -638,7 +469,7 @@ def tick(db, acct):
                         from .handoff import verified_order
 
                         for target in step.targets:
-                            pid = _bound_position(db, plan, spec, target)
+                            pid = bound_position(db, plan, spec, target)
                             if not pid and target in (spec.positions.keys() | spec.external.keys()):
                                 fail("MANAGEMENT_CONFLICT", "组内缺少已批准的持仓")
                             if pid and (pos := db.get(m.Position, pid)).status != "closed":
@@ -836,72 +667,7 @@ def tick(db, acct):
             record(db, plan, reason=waiting, input_at=observed)
         for step, current in ready:
             candidates.append({"plan": plan, "spec": spec, "step": step, "current": current})
-    for index, item in enumerate(candidates):
-        item["index"] = index
-    selected_reducing = set()
-    legacy_reduction = False
-    flat_positions = set()
-    for item in candidates:
-        if item["spec"].schema_version == 2 and item["step"].module == "exit":
-            positions = _step_positions(db, item["plan"], item["spec"], item["step"])
-            if item["step"].exit_scope:
-                selected_reducing |= positions
-            else:
-                legacy_reduction = legacy_reduction or bool(positions)
-            if item["step"].intent.close_remaining:
-                flat_positions |= positions
-    for item in candidates:
-        if item["spec"].schema_version != 2:
-            continue
-        step = item["step"]
-        if step.module == "add":
-            # A reducing exit has account-wide priority in this round. An add
-            # covered by it is permanently skipped rather than replayed later.
-            target = _bound_position(db, item["plan"], item["spec"], step.trigger)
-            if legacy_reduction or target in selected_reducing:
-                consume_group(db, acct, item["plan"], step, "REDUCTION_PRIORITY")
-                item["skip"] = True
-        elif not step.intent.close_remaining:
-            positions = _step_positions(db, item["plan"], item["spec"], step)
-            if positions and positions <= flat_positions:
-                if step.module != "protection":
-                    consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
-                item["skip"] = True
-    effective = [item for item in candidates if not item.get("skip")
-                 and item["plan"].state != "stopped"]
-
-    def key(item):
-        plan, spec, step = item["plan"], item["spec"], item["step"]
-        if spec.schema_version != 2:
-            # Legacy approvals explicitly ordered their steps.
-            return (0, item["index"])
-        if step.condition.capture:
-            sign = -1 if step.intent.order_type.startswith("buy") else 1
-            return (1, 2, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
-        from .coordination import candidate_tier
-        tier = candidate_tier(step)
-        if step.portions:
-            queue = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
-            if queue and queue.evidence.get("tightened_first"):
-                tier = 1.5
-        alias = step.trigger or step.intent.position_step
-        binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias)) if alias else None
-        position_id = (binding.evidence.get("position_id") if binding else None) or \
-            spec.positions.get(alias) or (spec.positions.get(step.trigger) if step.trigger else None) or ""
-        approval = db.get(m.Revision, (plan.id, plan.approved_version))
-        approval_at = approval.approved_at or 0
-        tightness = Decimal(0)
-        if step.module == "protection" and binding:
-            anchor = binding.evidence.get("anchor") or {}
-            if anchor:
-                tightness = Decimal((item["current"] or {}).get("stop") or step.intent.sl or anchor.get("open_price", "0")) * (
-                    -1 if anchor.get("order_type") == "buy" else 1)
-        if spec.opening_policy and step.module == "entry" and plan.id in preparations:
-            return (1, tier, tightness, preparations[plan.id].value.get("opening",{}).get("window") or spec.opening_policy.get("window") or spec.opening_policy["deadline"],
-                    preparations[plan.id].value.get("started_at") or approval_at, plan.id, step.id, plan.id)
-        return (1, tier, tightness, approval_at, step.priority, position_id, step.id, plan.id)
-
-    for item in sorted(effective, key=key):
+    for item in ordered_candidates(db, acct, candidates, preparations):
         if (item["step"].intent.action=="open" and not item["step"].condition.capture and item["step"].module!="add"
                 and additions and not blocking(db,acct.id)):
             if scale_engine.send(db,acct,additions):

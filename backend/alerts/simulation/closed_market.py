@@ -21,6 +21,15 @@ def intervals(db, acct, symbol, at):
     return [(a, b) for s, a, b in data.get("windows", []) if s == symbol]
 
 
+def verify_history(db, signal, bars, at, check):
+    if check.get("watch_history"):
+        gaps = []
+        managed_exit.trend_window(db, signal, bars, signal.points, at, history_gaps=gaps)
+        check["history_gaps"] = gaps
+    else:
+        managed_exit.trend_window(db, signal, bars, signal.points, at)
+
+
 def window(db, acct, signal, bars, quote, check, at):
     if not bars:
         fail("ANALYSIS_INPUT_PENDING", "等待最新收盘 K 线确认")
@@ -78,7 +87,7 @@ def window(db, acct, signal, bars, quote, check, at):
                 check["missing_period"] = [left, right]
                 fail("ANALYSIS_INPUT_PENDING", "等待最新收盘 K 线确认")
     # Recheck every anchor and internal hole via the formal implementation.
-    managed_exit.trend_window(db, signal, bars, signal.points, last if until > last else at)
+    verify_history(db, signal, bars, last if until > last else at, check)
     if quote["observed_at"] > at:
         fail("ANALYSIS_INPUT_PENDING", "报价时间与检查时刻冲突")
     if quote_open == at and at - quote["observed_at"] > 15000:
@@ -123,7 +132,7 @@ def snapshot_window(db, signal, bars, quote, check, at, breaks, *, exits_only=Fa
             fail("ANALYSIS_INPUT_PENDING", "等待最新收盘 K 线确认")
         if observed < bars[-1]["start"] or left > last:
             fail("ANALYSIS_INPUT_PENDING", "报价与最后确认柱不连续")
-        managed_exit.trend_window(db, signal, bars, signal.points, last)
+        verify_history(db, signal, bars, last, check)
         until = period(opening, signal.timeframe, signal.calendar)[0]
         if until > last:
             gap = [last, until]

@@ -301,7 +301,7 @@ def run(buy):
         settings.oms_touch_accounts = frozenset({ACCOUNT})
         settings.oms_trend_pending_accounts = frozenset({ACCOUNT})
         st.bootstrap(engine)
-        factory = sessionmaker(engine, expire_on_commit=False, info={"simulation_feed": tape})
+        factory = sessionmaker(engine, expire_on_commit=False, info=tape.session_info())
         with factory.begin() as db:
             seed(db, snap)
             start(db, example(buy))

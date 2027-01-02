@@ -29,6 +29,7 @@ export default function PracticePage({ id }: { id?: string }) {
     [error, warn] = useState("");
   const [lines, draw] = useState<Record<string, ExitLinePoint[]>>({});
   const [tab, select] = useState("overview");
+  const [allowGaps, setAllowGaps] = useState(false);
   const [model, setModel] = useState(false);
   const [playing, play] = useState(false);
   const location = useLocation();
@@ -75,6 +76,7 @@ export default function PracticePage({ id }: { id?: string }) {
   }, [client, id]);
   useEffect(() => {
     setModel(false);
+    setAllowGaps(false);
     if (!src) return;
     change(
       dateTimeInput(
@@ -111,7 +113,10 @@ export default function PracticePage({ id }: { id?: string }) {
           frame,
           source: src.id,
           ...(model && src.symbol === "EURUSD"
-            ? { model: "eurusd-m1-v1" }
+            ? {
+                model: "eurusd-m1-v1",
+                ...(allowGaps ? { allow_gaps: true } : {}),
+              }
             : {}),
           balance,
         });
@@ -130,7 +135,7 @@ export default function PracticePage({ id }: { id?: string }) {
     } catch (e) {
       play(false);
       warn(errorMessage(e));
-      await client.refresh().catch(() => {});
+      if (id) await client.refresh().catch(() => {});
     } finally {
       lock(false);
     }
@@ -296,6 +301,33 @@ export default function PracticePage({ id }: { id?: string }) {
               {id ? "复盘记录" : "返回更多"}
             </a>
           </div>
+          {config?.allow_gaps && (
+            <details>
+              <summary>
+                缺口续播 · 仅供估算
+                {config.gaps?.play &&
+                  ` · 演练中缺 ${config.gaps.play.minutes} 分钟`}
+              </summary>
+              {(["prefix", "play"] as const).map((key) => {
+                const gap = config.gaps?.[key];
+                return (
+                  gap && (
+                    <p key={key}>
+                      {key === "prefix" ? "起点前" : "演练中"}缺 {gap.minutes}{" "}
+                      分钟 · 首次 {displayTime(gap.first)}
+                      {gap.last !== gap.first &&
+                        " · 最近 " + displayTime(gap.last)}
+                    </p>
+                  )
+                );
+              })}
+              {config.gaps?.play && (
+                <small>
+                  缺口内可能发生触价、止损或止盈，之后的结果未经证实。
+                </small>
+              )}
+            </details>
+          )}
           {config?.blocked && (
             <p role="alert">
               {displayTime(config.blocked.at)} · {config.blocked.reason}
@@ -359,17 +391,30 @@ export default function PracticePage({ id }: { id?: string }) {
                     <input
                       type="checkbox"
                       checked={model}
-                      onChange={(e) => setModel(e.target.checked)}
+                      onChange={(e) => {
+                        setModel(e.target.checked);
+                        setAllowGaps(false);
+                      }}
                     />
                     交易思路演练 · 假设点差和费用
                   </label>
                 )}
                 {model && src.symbol === "EURUSD" ? (
-                  <p>
-                    教学模型 v1 · 每手 100,000 EUR，最小变动 0.00001，每手每点 1
-                    USD，无需换汇。Ask 按 Bid 加
-                    0.00010，假设免佣、免隔夜费，跳空按开盘报价成交。仅为分钟估算。
-                  </p>
+                  <>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={allowGaps}
+                        onChange={(e) => setAllowGaps(e.target.checked)}
+                      />
+                      缺分钟时继续演练（可能漏掉成交）
+                    </label>
+                    <p>
+                      教学模型 v1 · 每手 100,000 EUR，最小变动 0.00001，每手每点
+                      1 USD，无需换汇。Ask 按 Bid 加
+                      0.00010，假设免佣、免隔夜费，跳空按开盘报价成交。仅为分钟估算。
+                    </p>
+                  </>
                 ) : (
                   <p>
                     分钟柱练习 ·
@@ -393,6 +438,7 @@ export default function PracticePage({ id }: { id?: string }) {
                   {s.frame}
                   <br />
                   {displayTime(s.at)}
+                  {s.allow_gaps && " · 缺口续播估算"}
                 </a>
                 {s.status === "ended" && (
                   <button

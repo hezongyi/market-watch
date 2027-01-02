@@ -239,6 +239,7 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         missing.append("账户未开启触价值守能力")
     if "COMMAND_PENDING" in check["blockers"]:
         missing.append("账户存在未决指令，需先核对")
+    quick = q.mode == "quick" and ownership is None and not namespace
     own = set()
     if q.origin == "current":
         from .current import capture
@@ -246,7 +247,7 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         if not check["workflow"].get("watch_reliable") or "STOP_MISSING" in check["blockers"]:
             missing.append("当前票据或保护证据不完整")
         else:
-            own = capture(db, acct, row, data, namespace=namespace)
+            own = capture(db, acct, row, data, namespace=namespace, quick=quick)
             if ownership is not None and own:
                 if ownership.intersection(own):
                     missing.append("同一券商票据被重复认领")
@@ -291,10 +292,12 @@ def freeze(db, acct, q, *, at=None, namespace="", ownership=None):
         return data
     try:
         check_terminal(db, acct, revision, symbol)
+        from ..trading.entry_signal import watch_history
         from .closed_market import intervals, snapshot_window, stable, window
 
+        if spec.touch and watch_history(db, acct, symbol, signal):
+            check["watch_history"] = True
         data["breaks"] = intervals(db, acct, symbol, at)
-        quick = q.mode == "quick" and ownership is None and not namespace
         orders = data.get("current", {}).get("orders", [])
         exits_only = quick and bool(orders) and all(o["status"] == "position" for o in orders)
         bars = (

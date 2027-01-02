@@ -13,6 +13,10 @@ from .reconciliation import matches
 
 
 def enabled(acct):
+    from .watch_policy import live_watch
+
+    if getattr(acct, "identity", {}).get("environment") == "live":
+        return live_watch(acct)
     return acct.id in settings.oms_touch_accounts
 
 
@@ -35,7 +39,9 @@ def require_gtc(acct):
 
 
 def admit(acct, spec, *, draft=False, previous=None):
-    from .watch_policy import validate
+    from .watch_policy import validate, workflow_allowed
+    if spec.touch and not workflow_allowed(acct, True):
+        fail("TOUCH_UNAVAILABLE", "当前账户未获得完整的触价值守授权")
     validate(acct, spec, previous)
     if not enabled(acct) and any(s.condition.scale and s.condition.scale.parts for s in spec.steps):
         fail("TOUCH_UNAVAILABLE", "当前账户没有开放分票加仓")
@@ -44,7 +50,7 @@ def admit(acct, spec, *, draft=False, previous=None):
             fail("TOUCH_UNAVAILABLE", "当前账户尚未开放新版触价入场")
         if not draft:
             require_gtc(acct)
-    elif enabled(acct) and any(
+    elif acct.id in settings.oms_touch_accounts and any(
         s.intent.action == "open" and not (s.condition.scale and s.condition.scale.parts)
         for s in spec.steps
     ):

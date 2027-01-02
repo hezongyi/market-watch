@@ -8,6 +8,8 @@ from ..capabilities.context import CapabilityError
 from ..storage import CompositePreparation, CompositeRevision, Instrument, MarketComposite
 from .domain import FRESH_MS, fail
 from .market_basis import level_quote
+from .market_inputs import HistoryPolicy, market_inputs
+from .pricing import check_trend_grid, confirmed_observation, trend_price
 
 LEVELS = {"at_or_above", "at_or_below"}
 
@@ -29,8 +31,9 @@ def candles(db, source, symbol, at, count, *, before=None):
             or revision.rules["aggregation_calendar"] != source.calendar
             or instrument.symbol.replace("_", "").replace("/", "") != symbol):
         fail("SOURCE_BINDING_CHANGED", "已批准行情、品种或日界线无法核对")
-    if db.info.get("simulation_feed") is not None and db.get_bind().dialect.name == "sqlite":
-        bars = db.info["simulation_feed"].closed(symbol, source.timeframe, at)
+    feed = market_inputs(db).feed
+    if feed is not None:
+        bars = feed.closed(symbol, source.timeframe, at)
         return [bar for bar in bars if before is None or bar["start"] < before][-count:]
     if not db.get(CompositePreparation, revision.id):
         fail("ANALYSIS_INPUT_PENDING", "等待确认行情准备完成")
@@ -53,41 +56,6 @@ def candles_covering(db, source, symbol, at, start):
     return bars
 
 
-def trend_price(bars, points, *, project_next=False):
-    from ..chart_alert_domain import Line, LinePoint, line_value
-
-    starts = {bar["start"]: i for i, bar in enumerate(bars)}
-    anchors = []
-    for point in points:
-        index = starts.get(point.start)
-        if index is None or bars[index].get("source_confirmed") is not True:
-            fail("DRAWING_BINDING_CHANGED", "画线锚点必须对应已确认 K 线")
-        price = Decimal(point.price)
-        if point.field != "price" and price != Decimal(str(bars[index][point.field])):
-            fail("DRAWING_BINDING_CHANGED", "画线锚点价格与确认行情不一致")
-        anchors.append(LinePoint(time=point.start, index=index, price=price))
-    if any(bar.get("source_confirmed") is not True for bar in bars[anchors[0].index:]):
-        fail("ANALYSIS_INPUT_PENDING", "等待画线跨度内行情确认")
-    line = Line(kind="trend_line", points=anchors, extend_right=True)
-    return line_value(line, len(bars) if project_next else len(bars) - 1)
-
-
-def check_trend_grid(points, tick):
-    if (tick <= 0 or len(points) != 2 or points[0].start >= points[1].start
-            or any(Decimal(p.price) <= 0 or Decimal(p.price) % tick for p in points)):
-        fail("DRAWING_BINDING_CHANGED", "请按合约最小变动价位选择两个先后有序的锚点")
-
-
-def confirmed_observation(bar, at):
-    if (bar.get("source_confirmed") is not True or bar.get("session_conflict")
-            or bar.get("time_closed") is False or not bar["start"] < bar["end"] <= at):
-        return False
-    return bar.get("complete") is True or (
-        bar.get("complete") is False and bar.get("time_closed") is True
-        and bar["end"] - bar["start"] > 60_000 and (bar.get("observed_minutes") or 0) > 0
-    )
-
-
 def review_reference(db, source, bars, offset, at):
     """Use real closed observations for the draft, retaining the latest-period check."""
     window = bars[-offset-1:]
@@ -99,7 +67,21 @@ def review_reference(db, source, bars, offset, at):
     return window[0], window[-1]
 
 
-def trend_window(db, source, bars, points, at, *, drawing=False):
+def historical_break(left, right):
+    """NY17 FX only. Count absent weekday time without assuming a holiday."""
+    from ..domain import NY
+    from ..storage import instant
+
+    if right - left > 74 * 3600000:
+        fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
+    def trading_hour(t):
+        local = instant(t).astimezone(NY)
+        return (local.weekday() * 24 + local.hour + 7) % 168 < 120
+
+    return sum(trading_hour(t) for t in range(left, right, 3600000))
+
+
+def trend_window(db, source, bars, points, at, *, drawing=False, history_gaps=None):
     """Count actual confirmed bars. Only consult the calendar for holes."""
     rows = [b for b in bars if b["start"] >= points[0].start]
     if len(rows)<2 or rows[0]["start"]!=points[0].start:
@@ -109,9 +91,24 @@ def trend_window(db, source, bars, points, at, *, drawing=False):
         fail("ANALYSIS_INPUT_PENDING", "趋势线区间有冲突或未确认的交易柱")
     # Drawing projects over observed bars. Review still checks missing scheduled periods.
     if not drawing:
+        # Only the isolated minute teaching model may project over observed bars.
+        estimated = market_inputs(db).policy is HistoryPolicy.ESTIMATE
         for a, b in zip(rows, rows[1:]):
-            if a["end"] < b["start"] and next(scheduled_bars(db,source,a["end"],b["start"]),None):
-                fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
+            if estimated or a["end"] >= b["start"]:
+                continue
+            left, right = a["end"], b["start"]
+            if not next(scheduled_bars(db, source, left, right), None):
+                continue
+            if history_gaps is not None:
+                hours = historical_break(left, right)
+                if not hours:
+                    continue
+                # A historical interruption is not proof of closure. Require two
+                # observed bars after it and bind the exact interval at approval.
+                if right < rows[-1]["start"] and hours <= 24 and len(history_gaps) < 8:
+                    history_gaps.append([left, right])
+                    continue
+            fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
         check_latest_period(db, source, rows[-1], at)
     value = trend_price(rows, points)
     if value is None or value <= 0:
@@ -436,8 +433,8 @@ def evaluate(db, acct, step, anchor, at, *, orders=(), since=None):
                     fail("ANALYSIS_INPUT_PENDING", "画线跨度内存在缺失或未确认 K 线")
             else:
                 level = Decimal(condition.threshold)
-            hit = {"close_above": value >= level, "close_below": value <= level,
-                   "line_above": value > level, "line_below": value < level}[kind]
+            from .plan_engine import closed_bar_hit
+            hit = closed_bar_hit(kind, value, level)
             if not hit:
                 return None
             evidence.update(threshold=str(level), price=str(value))
@@ -535,7 +532,7 @@ def trail_candidate(db, acct, plan, step, at):
 
 def submit_trail(db, acct, plan, spec, step, evidence, at):
     from .commands import register
-    from .management import resolve_position
+    from .order_positions import resolve_position
     from .service import event
 
     occurrence = evidence["occurrence"]

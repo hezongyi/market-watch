@@ -195,7 +195,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
   const [spread, setSpread] = useState(form?.spread ?? ((original?.max_spread) ?? (defaults[symbol]?.spread || "")));
   const [deviation, setDeviation] = useState(form?.deviation ?? ((original?.max_deviation) ?? (defaults[symbol]?.deviation || "")));
   const [rules, setRules] = useState<Rule[]>(form?.rules ?? (restored?.rules ?? draftRules?.rules ?? []));
-  const continuousAvailable = account.identity.environment==="demo" && account.until_flat_available===true;
+  const continuousAvailable = account.until_flat_available===true && (account.identity.environment==="demo" || (watch && touchMode));
   const days = touchMode && entryEnabled ? "until_flat" : chosenDays ?? (entryEnabled && rules.length && continuousAvailable ? "until_flat" : "30");
   const draftDays = Number(days) > 0 ? Number(days) : 30;
   const [scale, setScale] = useState<ScaleIn | undefined>(form?.scale ?? (restored?.scale??pendingScale(initialDraft?.spec)));
@@ -528,7 +528,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setMissed("wait"); setInvalidPrice("");
     setPoints([]); setTarget(""); setSl(""); setTp(""); setShowTp(false); setPendingKind(entry?.intent.order_type?.endsWith("_limit")?"limit":"auto");
     if (!deadlines.current.entry && !dirty) setHours("168");
-    if (item.body.management_end==="until_flat" && account.identity.environment==="demo") {
+    if (item.body.management_end==="until_flat") {
       deadlines.current.management=undefined; setDays("");
     }
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");
@@ -1049,7 +1049,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     phrase||(hasRecentQuote?"填写目标价，或手动选择挂单方式。":"暂无最新报价，请手动选择挂单方式。");
   const hasRules = entryEnabled || rules.length > 0 || !!scale;
   const scopeReady = !!symbol && !!side;
-  const allowRestingReview=account.identity.environment==="demo" && rolling && !hasRecentQuote &&
+  const allowRestingReview=(account.identity.environment==="demo" || (watch && continuousAvailable)) && rolling && !hasRecentQuote &&
     capability?.trade_allowed && !account.blockers.length && capability.gtc?.rolling;
   const watchError=!watch?"":!symbol||!side?"请选择品种和方向":gtcIssue||(!instrument||points.length!==2?"请核对趋势线锚点":
     !validDecimal(loss)||!validDecimal(risk)?"请填写允许亏损和账户风险上限":
@@ -1189,7 +1189,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                     (side==="buy"?"+ ":"− ")+(pipPlaces?(Math.abs(preview.entry-captureBase)*10**pipPlaces).toFixed(1)+" pip":displayLevel(Math.abs(preview.entry-captureBase))):
                     offsetData?.message||"等待已确认 ATR，仍可保存草稿"}</small></div>
                 {legacy&&<div>止损 · {side==="buy"?"前低 −":"前高 +"} 0.3 ATR14 <strong>{displayLevel(preview.stop)}</strong></div>}
-                {preview.reference&&<small>试算 · 参考柱收盘 {displayTime(preview.reference,true)}{baseBar?.end===preview.reference && !baseBar.complete && !!baseBar.observed_minutes && ` · ${baseBar.observed_minutes} 根 M1`}</small>}
+                {preview.reference&&<small>试算{preview.atrSource && " · "+preview.atrSource} · 参考柱收盘 {displayTime(preview.reference,true)}{baseBar?.end===preview.reference && !baseBar.complete && !!baseBar.observed_minutes && ` · ${baseBar.observed_minutes} 根 M1`}</small>}
               </>:<span>请选择持仓方向</span>}
               {timeframe==="M1"&&<small>M1 仅用于模拟账户快速验收。</small>}
             </div>:<>
@@ -1223,7 +1223,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 <div><span>{onClose?"确认门槛":"预计挂单价"}</span>
                   <strong>{side?displayLevel(preview.entry):"—"}</strong></div>
                 {preview.atr?<small>
-                  {timeframe} · ATR{atrPeriod} {displayLevel(preview.atr)}
+                  {timeframe} · {preview.atrSource}{atrPeriod} {displayLevel(preview.atr)}
                   {mode==="trend"&&<> · 每根收盘重算，{direction==="above"?"线上加":"线下减"} {multiplier} × ATR{atrPeriod}</>}
                   {!curve&&side&&preview.entry>0&&<> · {preview.entry>+target?"上移":"下移"} {displayLevel(Math.abs(preview.entry-Number(target)))}</>}
                   {preview.reference&&<time>参考柱收盘 {displayTime(preview.reference,true)}</time>}

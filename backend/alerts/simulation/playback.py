@@ -87,9 +87,11 @@ def prepare(db, q, view):
             base = parent.view["playback"]
             config = {k: base[k] for k in ("source", "at", "frame", "balance")}
             config["parent"] = parent.id
+            if base.get("allow_gaps"):
+                config["allow_gaps"] = True
             if base.get("model"):
                 config["model"] = base["model"]
-        elif set(p) - {"model"} != {"source", "at", "frame", "balance"}:
+        elif set(p) - {"model", "allow_gaps"} != {"source", "at", "frame", "balance"}:
             fail("INVALID_ARGUMENT", "请选择行情版本、周期、起点和资金")
         else:
             config = dict(p)
@@ -102,6 +104,8 @@ def prepare(db, q, view):
     v, symbol = verify(db, config)
     from .minute_model import MODEL
 
+    if "allow_gaps" in config and (config["allow_gaps"] is not True or not config.get("model")):
+        fail("INVALID_ARGUMENT", "仅交易思路演练支持缺口续播")
     if "model" in config and (config["model"] != MODEL or symbol != "EURUSD"):
         fail("INVALID_ARGUMENT", "此行情缺少可用的演练合约与换汇模型")
     if config.get("blocked") and q.action == "advance":
@@ -120,16 +124,21 @@ def prepare(db, q, view):
     at = config["at"] if initial else period(view["at"], config["frame"], "ny17")[1]
     if at <= v.start or at > config["end"] or at % 60000:
         fail("INVALID_ARGUMENT", "超过已发布的分钟行情范围，进度保留")
-    left = max(v.start, at - 7 * DAY) if initial else view["at"]
+    left = max(v.start, at - 28 * DAY) if initial else view["at"]
     bars = prices(db, v, left, at)
     if initial and not bars:
-        fail("INVALID_ARGUMENT", "起点前七天无可用分钟柱")
+        fail("INVALID_ARGUMENT", "起点前四周无可用分钟柱")
     if initial and config.get("model") and bars[-1]["end"] != at:
         fail("INVALID_ARGUMENT", "请选择有已确认分钟收盘价的起点")
     config["precision"] = "M1 Bid"
     config["last_bar"] = bars[-1]["end"] if bars else config.get("last_bar")
     return config, dict(
-        at=at, bars=bars, symbol=symbol, balance=config["balance"], model=config.get("model")
+        at=at,
+        bars=bars,
+        symbol=symbol,
+        balance=config["balance"],
+        model=config.get("model"),
+        allow_gaps=config.get("allow_gaps", False),
     )
 
 
@@ -145,7 +154,7 @@ def load_prefix(tape, page, *, prune=True):
     if not prune:
         return
     for t in list(minutes):
-        if t < tape.at - 14 * DAY:
+        if t < tape.at - 42 * DAY:
             del minutes[t]
 
 
