@@ -54,7 +54,7 @@ export function useStopPrice(
   sizing?: object,
   rolling?:object, fixed_sl?:string,
 ) {
-  const { api } = useTradingEnvironment();
+  const { planAction } = useTradingEnvironment().trading;
   const key =
     (initial_stop_v1 || (rolling && sizing && fixed_sl && Number(fixed_sl)>0)) &&
     symbol &&
@@ -81,8 +81,8 @@ export function useStopPrice(
       let delay = JSON.parse(key).initial_stop_v1?.shift ? 15000 : 3000;
       if (!document.hidden) {
         try {
-          const value = await api<Evidence>(
-            "/trading/entry-stop",
+          const value = await planAction<Evidence>(
+            "entry_stop",
             JSON.parse(key),
             controller.signal,
           );

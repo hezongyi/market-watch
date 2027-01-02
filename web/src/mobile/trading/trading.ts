@@ -259,7 +259,7 @@ export class TradingSession {
   private readonly starting=new Map<string,StartRequest>();
 
   async approveAndStart(account_id:string,p:Plan,approval:Activation){
-    const api=this.transport, trading=this.client;
+    const trading=this.client;
     const name="oms-start/"+JSON.stringify([account_id,p.id,p.version,p.digest]);
     const prior=this.starting.get(name) ?? (this.profile
       ? (await readSnapshot<StartRequest>(this.profile,name))?.value : undefined);
@@ -270,7 +270,7 @@ export class TradingSession {
       if(this.profile)await dropSnapshot(this.profile,name).catch(()=>{});
     };
     if(prior){
-      const receipt=await api<{found:boolean}>("/trading/requests/lookup",prior);
+      const receipt=await trading.planAction<{found:boolean}>("lookup",prior);
       if(receipt.found){
         const latest=await trading.plan(account_id,p.id);
         await clear();
@@ -280,7 +280,7 @@ export class TradingSession {
     this.starting.set(name,request);
     if(this.profile)await writeSnapshot(this.profile,name,request);
     try{
-      const plan=await api<Plan>(`/trading/plans/${encodeURIComponent(p.id)}/approve-and-start`,request);
+      const plan=await trading.planAction<Plan>("activate",request);
       await clear();
       return prior ? trading.plan(account_id,p.id) : plan;
     }catch(error){
@@ -408,8 +408,26 @@ async function submitPlan<T=Plan>(path:string, body:PlanRequest):Promise<T>{
   return navigator.locks ? navigator.locks.request(name,send) : send();
 }
 
-export function createTrading(api: typeof import("../../api").api,planWrite:typeof submitPlan) {
+const routes = {
+  save: "plans", review: "preview", preview: "preview-entry", approve: "approve",
+  manual: "commands", control: "control", lookup: "requests/lookup",
+  trend: "trend-preview", entry_stop: "entry-stop",
+} as const;
+export type PlanOperation = keyof typeof routes | "activate" | "apply";
+export type PlanAction = <T=Plan>(name:PlanOperation, body:Record<string,unknown>, signal?:AbortSignal)=>Promise<T>;
+
+const liveAction: PlanAction = <T,>(name:PlanOperation, body:Record<string,unknown>, signal?:AbortSignal) => {
+  const path = name === "activate" || name === "apply"
+    ? `/trading/plans/${encodeURIComponent(String(body.plan_id))}/${name === "activate" ? "approve-and-start" : "apply"}`
+    : "/trading/" + routes[name];
+  return ["save","approve","control","apply"].includes(name)
+    ? submitPlan<T>(path, body as PlanRequest)
+    : api<T>(path, body, signal);
+};
+
+export function createTrading(api: typeof import("../../api").api,planWrite:typeof submitPlan, planAction:PlanAction) {
  return {
+  planAction,
   history: (accountId: string, period: EquityPeriod, year: number, signal: AbortSignal, accountIds?: string[]) => {
     const query = new URLSearchParams({ account_id: accountIds?.[0] ?? accountId, period, year: String(year), granularity: "day" });
     accountIds?.forEach(id => query.append("account_ids", id));
@@ -428,7 +446,7 @@ export function createTrading(api: typeof import("../../api").api,planWrite:type
   plan: (account: string, plan: string, signal?: AbortSignal) => api<Plan>(`/trading/plans/${encodeURIComponent(plan)}?account_id=${encodeURIComponent(account)}`, undefined, signal),
   templates: (account_id:string,cursor:number) => api<{items:Recipe[];next_cursor:number|null}>(`/trading/templates?${new URLSearchParams({account_id,cursor:String(cursor)})}`),
   saveTemplate: (body:unknown) => api<Recipe>("/trading/templates",body),
-  save: (body: unknown) => planWrite("/trading/plans", body as PlanRequest),
+  save: (body: unknown) => planAction("save", body as PlanRequest),
   directOpenState: (account_id: string, pending: {key: string; observedAt: number} | undefined, signal: AbortSignal) =>
     api<DirectOpenState>(`/trading/direct-open?${new URLSearchParams({ account_id, ...(pending ? {
       request_key: pending.key, quote_observed_at: String(pending.observedAt),
@@ -440,31 +458,31 @@ export function createTrading(api: typeof import("../../api").api,planWrite:type
     planWrite(`/trading/plans/${encodeURIComponent(plan.id)}/refresh-entry`, {
       account_id, plan_id: plan.id, version: plan.version, idempotency_key,
     }),
-  preview: (account_id: string, plan_id: string) => api<ManualImpact & { issues: string[]; steps?: {check?: {target?: Watch}; error?: {message?: string}}[] }>("/trading/preview", { account_id, plan_id }),
-  review: (account_id: string, plan_id: string) => api<AmendmentReview>("/trading/preview", { account_id, plan_id }),
+  preview: (account_id: string, plan_id: string) => planAction<ManualImpact & { issues: string[]; steps?: {check?: {target?: Watch}; error?: {message?: string}}[] }>("review", { account_id, plan_id }),
+  review: (account_id: string, plan_id: string) => planAction<AmendmentReview>("review", { account_id, plan_id }),
   reviewRelease: (account_id:string, plan_id:string) =>
     api<ReleaseReview>(`/trading/plans/${encodeURIComponent(plan_id)}/release/preview`, {account_id,plan_id}),
   release: (account_id:string, plan:Plan, review_digest:string, idempotency_key:string) =>
     planWrite(`/trading/plans/${encodeURIComponent(plan.id)}/release`, {account_id,plan_id:plan.id,version:plan.version,
       digest:plan.digest,review_digest,idempotency_key}),
   apply: (account_id: string, p: Plan, review_digest: string, key: string,confirm_entry?:boolean) =>
-    planWrite(`/trading/plans/${encodeURIComponent(p.id)}/apply`, { account_id, plan_id: p.id, version: p.version,
+    planAction("apply", { account_id, plan_id: p.id, version: p.version,
       confirm_entry,approved_version: p.approved_version ?? 0, digest: p.digest, review_digest, idempotency_key: key }),
   openingContext:(account_id:string,symbol:string)=>api<import("./opening").OpeningContext>("/trading/opening-context",{account_id,symbol}),
   previewEntry: (account_id: string, plan_id: string) =>
-    api<{deferred_entry?:boolean;opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {allocation?:string[];trend?:{line:string;offset:string;price:string;reference_end:number;history_gaps?:number[][]};fee_usd?:string;limiting_factor?:string;stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("/trading/preview-entry", {account_id, plan_id}),
+    planAction<{deferred_entry?:boolean;opening_estimates?:import("./opening").OpeningEstimate[];waiting?:string[];activation?:Activation;exit_queue?:AmendmentReview["exit_queue"];plan_id: string; version: number; digest: string; issues: string[]; next_close?: number; split_budget?:SplitBudget; steps?: {allocation?:string[];trend?:{line:string;offset:string;price:string;reference_end:number;history_gaps?:number[][]};fee_usd?:string;limiting_factor?:string;stop_evidence?:{historical?:boolean;end:number};stop?:string;lots?:string; worst_risk?:string; estimated_at?:number; reference_end?:number; estimate_unavailable?:string; estimate_basis?:string; error?: {message: string}}[]}>("preview", {account_id, plan_id}),
   approveEntry: (account_id: string, p: Plan, idempotency_key: string, review?: Activation) =>
     planWrite("/trading/approve-entry", {review_token:review?.token,review_expires:review?.expires,control_seq:p.approved_version?p.workflow?.control_seq:undefined,account_id, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key}),
   reviewPortion:(account_id:string,p:Plan,step_id:string,command_id:string)=>api<PortionReview>("/trading/portion-review",
     {account_id,plan_id:p.id,version:p.version,step_id,command_id}),
   retryPortion:(account_id:string,{plan_id,version,step_id,command_id,deadline,price,digest}:PortionReview,idempotency_key:string)=>
     planWrite<{command_id:string}>("/trading/portion-retry",{account_id,plan_id,version,step_id,command_id,deadline,price,digest,idempotency_key}),
-  approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => planWrite("/trading/approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
-  submit: (account_id: string, p: Plan, step_id: string, key: string) => api<Command>("/trading/commands", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
-  workflowControl:(account_id:string,p:Plan,control:string,idempotency_key:string,rule_id?:string)=>planWrite("/trading/control",{
+  approve: (account_id: string, p: Plan, key: string,impact_digest?:string) => planAction("approve", { account_id,impact_digest, plan_id: p.id, version: p.version, digest: p.digest, idempotency_key: key }),
+  submit: (account_id: string, p: Plan, step_id: string, key: string) => planAction<Command>("manual", { account_id, plan_id: p.id, version: p.approved_version || p.version, step_id, idempotency_key: key }),
+  workflowControl:(account_id:string,p:Plan,control:string,idempotency_key:string,rule_id?:string)=>planAction("control",{
     account_id,plan_id:p.id,version:p.version,approved_version:p.approved_version,control_seq:p.workflow?.control_seq,
     control,rule_id,...(control==="review_gap"?{gap_id:p.workflow?.watch_gap?.id}:{}),idempotency_key}),
-  control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => planWrite("/trading/control", {
+  control: (account_id: string, p: Plan, control: string, key: string, archive_reason?: "reviewed" | "voided") => planAction("control", {
     account_id, plan_id: p.id, version: control === "archive" ? p.approved_version ?? p.version : p.approved_version,
     control_seq:control==="archive"?undefined:p.workflow?.control_seq,control, archive_reason, idempotency_key: key }),
   state: (account_id: string, offset: string, value: number, signal?: AbortSignal) => api<Account>(`/trading/state?account_id=${encodeURIComponent(account_id)}&${offset}=${value}`, undefined, signal),
@@ -477,7 +495,7 @@ export function createTrading(api: typeof import("../../api").api,planWrite:type
   events: (account_id: string, signal?: AbortSignal, before?: string) => api<{ items: TradingEvent[]; next_cursor: string | null }>(`/trading/events?account_id=${encodeURIComponent(account_id)}${before ? `&before=${encodeURIComponent(before)}` : ""}`, undefined, signal),
 };
 }
-export const trading = createTrading(api,submitPlan);
+export const trading = createTrading(api,submitPlan,liveAction);
 
 export type ReleaseReview = {
   version:number; digest:string; review_digest:string;

@@ -3,6 +3,7 @@ import {
   createTrading,
   TradingSession,
   type Account,
+  type PlanOperation,
 } from "../trading/trading";
 import { readBarsWith } from "../trading/barsReader";
 import type { PlanBar } from "../trading/PlanCandleChart";
@@ -160,7 +161,7 @@ export class SimulationClient {
     if (this.closed || !this.view) throw Error("模拟会话已断开");
     const [url, search] = path.split("?"),
       query = new URLSearchParams(search);
-    const { account_id, ...params } = (body ?? {}) as Record<string, unknown>;
+    const { account_id } = (body ?? {}) as Record<string, unknown>;
     const id = account_id ?? query.get("account_id");
     if (id != null && id !== this.account) throw Error("无法跨账户操作");
     const state = this.view.state;
@@ -205,44 +206,35 @@ export class SimulationClient {
         } as T;
       if (url === "/trading/templates")
         return { items: [], next_cursor: null } as T;
-    } else if (account_id === this.account) {
-      if (
-        url === "/trading/requests/lookup" &&
-        typeof params.idempotency_key === "string"
-      ) {
-        const result = await api<{ found: boolean }>(
-          this.url,
-          {
-            action: "lookup",
-            session_id: this.id,
-            account_id: this.account,
-            version: this.view.version,
-            idempotency_key: "activate-" + params.idempotency_key,
-            params,
-          },
-          signal,
-        );
-        if (result.found) await this.refresh();
-        return result as T;
-      }
-      const operations: Record<string, string> = {
-        "/trading/plans": "save",
-        "/trading/preview-entry": "preview",
-        "/trading/preview": "review",
-        "/trading/trend-preview": "trend",
-        "/trading/entry-stop": "entry_stop",
-        "/trading/approve": "approve",
-        "/trading/commands": "manual",
-        "/trading/control": "control",
-        ["/trading/plans/" + params.plan_id + "/approve-and-start"]: "activate",
-        ["/trading/plans/" + params.plan_id + "/apply"]: "apply",
-      };
-      const action = operations[url];
-      if (action) return (await this.action(action, params)).result as T;
     }
     throw Error("此操作在虚拟会话中不可用");
   };
-  trading = createTrading(this.transport, this.transport);
+  private planAction = async <T,>(
+    name: PlanOperation, {account_id, ...params}: Record<string, unknown>, signal?: AbortSignal,
+  ): Promise<T> => {
+    signal?.throwIfAborted();
+    if (this.closed || !this.view) throw Error("模拟会话已断开");
+    if (account_id !== this.account) throw Error("无法跨账户操作");
+    if (name === "lookup") {
+      if (typeof params.idempotency_key !== "string") throw Error("缺少启动请求标识");
+      const result = await api<{ found: boolean }>(
+        this.url,
+        {
+          action: "lookup",
+          session_id: this.id,
+          account_id: this.account,
+          version: this.view.version,
+          idempotency_key: "activate-" + params.idempotency_key,
+          params,
+        },
+        signal,
+      );
+      if (result.found) await this.refresh();
+      return result as T;
+    }
+    return (await this.action(name, params)).result as T;
+  };
+  trading = createTrading(this.transport, this.transport, this.planAction);
   session = new TradingSession(undefined, this.transport, this.trading);
   now = () => this.view?.at ?? 0;
   environment = {

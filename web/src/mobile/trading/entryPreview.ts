@@ -100,7 +100,7 @@ export function entryPreview(p: Inputs, bars: PlanBar[],now=Date.now()) {
   } else if (p.offset) {
     entry = shifted(entry, p.above ? 1 : -1, Number(p.multiplier));
   }
-  const levels = { entry, stop, take, atr, atrPeriod, digits, captureProblem, reference: capture ? last?.end : p.authoritative?.end ?? last?.end };
+  const levels = { atrSource: atr ? (p.authoritative ? "服务端 ATR" : "本地估算 ATR") : undefined, entry, stop, take, atr, atrPeriod, digits, captureProblem, reference: capture ? last?.end : p.authoritative?.end ?? last?.end };
   const quote = snapshot.quotes?.[symbol];
   const ready = p.online && fresh(quote, now);
   function size(): {lots?:string; risk?:string; gap?:string; reward?:string; error?:string; indicative?:boolean; stamp?:number} | undefined {

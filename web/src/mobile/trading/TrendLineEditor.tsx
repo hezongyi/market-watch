@@ -133,7 +133,7 @@ function Step({ delta, move, disabled }: { delta: -1 | 1; move(n: number): void;
 
 type Verification = { value: string; latest: number; count: number; revision_id: string; timeframe: string };
 async function verify(
-  api:typeof import("../../api").api,
+  planAction:import("./trading").PlanAction,
   p: TrendProps,
   frame: string,
   points: Point[],
@@ -148,8 +148,8 @@ async function verify(
     return fields.map(([key]) => String(b[key]));
   });
   const { composite_id, revision_id, calendar } = p.candle;
-  const result = await api<Verification>(
-    "/trading/trend-preview",
+  const result = await planAction<Verification>(
+    "trend",
     {
       account_id: p.accountId,
       symbol: p.symbol,
@@ -178,7 +178,7 @@ async function verify(
 }
 
 export default function TrendLineEditor(props: TrendProps & { close(): void }) {
-  const {api}=useTradingEnvironment();
+  const {planAction}=useTradingEnvironment().trading;
   const { accountId, identity, symbol, side, candle, frames = ["H4", "D1"], tick = "", snapshot } = props;
   const key = JSON.stringify([
     accountId,
@@ -316,7 +316,7 @@ export default function TrendLineEditor(props: TrendProps & { close(): void }) {
     if (apply) setSubmitting(true);
     setProblem("");
     try {
-      await verify(api,props, frame, points, rows, line, controller.signal);
+      await verify(planAction,props, frame, points, rows, line, controller.signal);
       const latest = current.current;
       if (
         controller.signal.aborted ||

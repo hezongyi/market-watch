@@ -1189,7 +1189,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                     (side==="buy"?"+ ":"− ")+(pipPlaces?(Math.abs(preview.entry-captureBase)*10**pipPlaces).toFixed(1)+" pip":displayLevel(Math.abs(preview.entry-captureBase))):
                     offsetData?.message||"等待已确认 ATR，仍可保存草稿"}</small></div>
                 {legacy&&<div>止损 · {side==="buy"?"前低 −":"前高 +"} 0.3 ATR14 <strong>{displayLevel(preview.stop)}</strong></div>}
-                {preview.reference&&<small>试算 · 参考柱收盘 {displayTime(preview.reference,true)}{baseBar?.end===preview.reference && !baseBar.complete && !!baseBar.observed_minutes && ` · ${baseBar.observed_minutes} 根 M1`}</small>}
+                {preview.reference&&<small>试算{preview.atrSource && " · "+preview.atrSource} · 参考柱收盘 {displayTime(preview.reference,true)}{baseBar?.end===preview.reference && !baseBar.complete && !!baseBar.observed_minutes && ` · ${baseBar.observed_minutes} 根 M1`}</small>}
               </>:<span>请选择持仓方向</span>}
               {timeframe==="M1"&&<small>M1 仅用于模拟账户快速验收。</small>}
             </div>:<>
@@ -1223,7 +1223,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
                 <div><span>{onClose?"确认门槛":"预计挂单价"}</span>
                   <strong>{side?displayLevel(preview.entry):"—"}</strong></div>
                 {preview.atr?<small>
-                  {timeframe} · ATR{atrPeriod} {displayLevel(preview.atr)}
+                  {timeframe} · {preview.atrSource}{atrPeriod} {displayLevel(preview.atr)}
                   {mode==="trend"&&<> · 每根收盘重算，{direction==="above"?"线上加":"线下减"} {multiplier} × ATR{atrPeriod}</>}
                   {!curve&&side&&preview.entry>0&&<> · {preview.entry>+target?"上移":"下移"} {displayLevel(Math.abs(preview.entry-Number(target)))}</>}
                   {preview.reference&&<time>参考柱收盘 {displayTime(preview.reference,true)}</time>}
