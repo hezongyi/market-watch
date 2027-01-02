@@ -60,6 +60,9 @@ class TestDealerView:
 
 @pytest.fixture
 def setup_watch(monkeypatch):
+    # scenario() requires an in-memory sandbox and replaces the account terms.
+    monkeypatch.setattr(settings, "database_url", "sqlite://")
+    monkeypatch.setattr(settings, "oms_ticket_terms", settings.oms_ticket_terms)
     for key in ("oms_watch_accounts", "oms_touch_accounts", "oms_trend_pending_accounts"):
         monkeypatch.setattr(settings, key, frozenset({ACCOUNT}))
     tape = Tape(0)
@@ -249,8 +252,7 @@ def set_history(rt, history):
 @pytest.mark.parametrize(
     "initial,current", [("full", "full"), ("gap", "gap"), ("gap", "full"), ("full", "gap")]
 )
-def test_current_approval_roundtrip(setup_watch, initial, current, monkeypatch):
-    monkeypatch.setattr(settings, "oms_ticket_terms", settings.oms_ticket_terms)
+def test_current_approval_roundtrip(setup_watch, initial, current):
     from alerts.simulation.freeze import freeze, stamp
     from alerts.simulation.jobs import Request
     from alerts.simulation.scenarios import exercise, scenario
