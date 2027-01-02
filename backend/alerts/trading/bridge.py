@@ -7,8 +7,9 @@ from sqlalchemy import select
 
 from ..storage import now_ms
 from . import models as m
-from .domain import ACTIVE, FRESH_MS, TERMINAL, blockers, check_intent, digest, fail
-from .service import event
+from .commands import expire_queued, once_guard
+from .domain import FRESH_MS, TERMINAL, blockers, check_intent, digest, fail
+from .events import event
 
 
 def connect(db, acct, token):
@@ -363,24 +364,6 @@ def _publish_candidate(db, acct, plan, rev, registered, candidate):
     return new
 
 
-def _once_guard(db, cmd):
-    if cmd.generation is not None or not cmd.step_id.startswith("trail_") or cmd.payload["action"] != "modify":
-        return None
-    proof = db.scalar(select(m.RuleRun.evidence).where(m.RuleRun.command_id == cmd.id,
-                                                       m.RuleRun.account_id == cmd.account_id))
-    if proof and proof.get("once_at") and proof.get("occurrence") == cmd.intent_hash:
-        return proof
-    return None
-
-
-def _expire_queued(db, acct, cmd, at):
-    cmd.state, cmd.updated_at = "expired", at
-    if proof := _once_guard(db, cmd):
-        from .protection import mark_missed
-
-        mark_missed(db, acct, cmd.plan_id, cmd.version, proof["parent_step"], proof, command_id=cmd.id)
-
-
 def dispatch(db, acct, generation):
     fence(acct, generation)
     # A reconnect starts a new sequence. Do not evaluate queued orders using
@@ -395,7 +378,7 @@ def dispatch(db, acct, generation):
     if not cmd:
         return None
     if cmd.expires_at <= now_ms():
-        _expire_queued(db, acct, cmd, now_ms())
+        expire_queued(db, acct, cmd, now_ms())
         return None
     plan = db.get(m.Plan, cmd.plan_id)
     from .entry_preparation import WAITABLE, prepared
@@ -425,7 +408,7 @@ def dispatch(db, acct, generation):
         if rev.spec.get("schema_version") == 2:
             from .revisions import verify_run
             verify_run(db, acct, cmd)
-            if proof := _once_guard(db, cmd):
+            if proof := once_guard(db, cmd):
                 from .protection import revalidate_guard
                 if not revalidate_guard(db, acct, cmd, proof, now_ms()):
                     return None
@@ -461,7 +444,7 @@ def dispatch(db, acct, generation):
     except CapabilityError as error:
         cmd = registered
         if error.code in GUARD_WAITS and (
-                proof := _once_guard(db, cmd)):
+                proof := once_guard(db, cmd)):
             # Keep the single unsent reservation. Only a local precondition
             # may wait; a sent, unknown or broker-rejected command never retries.
             if (cmd.result or {}).get("waiting_guard") != error.code:
@@ -532,9 +515,9 @@ def dispatch(db, acct, generation):
                          price=opening["price"], limit=opening["limit"], boundary=opening["boundary"])
     dispatched_at = now_ms()
     if dispatched_at >= cmd.expires_at:
-        _expire_queued(db, acct, registered, dispatched_at)
+        expire_queued(db, acct, registered, dispatched_at)
         return None
-    if preparation or _once_guard(db, cmd):
+    if preparation or once_guard(db, cmd):
         cmd.expires_at = min(cmd.expires_at, dispatched_at + 30_000)
     if (cmd.result or {}).get("waiting_guard"):
         cmd.result = None
@@ -776,10 +759,6 @@ def receipt(db, acct, generation, body):
 
 
 def expire_commands(db, acct):
-    for cmd in db.scalars(select(m.Command).where(m.Command.account_id == acct.id,
-                               m.Command.state.in_(ACTIVE - {"unknown"}), m.Command.expires_at <= now_ms())):
-        if cmd.state == "accepted":
-            _expire_queued(db, acct, cmd, now_ms())
-        else:
-            cmd.state, cmd.updated_at = "unknown", now_ms()
-        event(db, acct, "command_" + cmd.state, {"reason": "deadline"}, command_id=cmd.id, plan_id=cmd.plan_id)
+    from .commands import expire_commands as expire
+
+    expire(db, acct, now_ms())

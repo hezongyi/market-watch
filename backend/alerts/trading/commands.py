@@ -63,7 +63,7 @@ def upgrade_target(db, acct, plan, payload):
 
 
 def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence, wait_before_send=False):
-    from .service import event
+    from .events import event
 
     if step.exit_window_seconds and at >= deadline:
         fail("EXIT_WINDOW_MISSED","平仓派发期限已过")
@@ -140,3 +140,33 @@ def stop_record(evidence, payload, limit):
             "limit": payload.get("max_loss_usd") or limit,
         }}
     return {}
+
+
+def once_guard(db, cmd):
+    if cmd.generation is not None or not cmd.step_id.startswith("trail_") or cmd.payload["action"] != "modify":
+        return None
+    proof = db.scalar(select(m.RuleRun.evidence).where(m.RuleRun.command_id == cmd.id,
+                                                       m.RuleRun.account_id == cmd.account_id))
+    if proof and proof.get("once_at") and proof.get("occurrence") == cmd.intent_hash:
+        return proof
+    return None
+
+
+def expire_queued(db, acct, cmd, at):
+    cmd.state, cmd.updated_at = "expired", at
+    if proof := once_guard(db, cmd):
+        from .protection import mark_missed
+
+        mark_missed(db, acct, cmd.plan_id, cmd.version, proof["parent_step"], proof, command_id=cmd.id)
+
+
+def expire_commands(db, acct, at):
+    from .events import event
+
+    for cmd in db.scalars(select(m.Command).where(m.Command.account_id == acct.id,
+                               m.Command.state.in_(ACTIVE - {"unknown"}), m.Command.expires_at <= at)):
+        if cmd.state == "accepted":
+            expire_queued(db, acct, cmd, at)
+        else:
+            cmd.state, cmd.updated_at = "unknown", at
+        event(db, acct, "command_" + cmd.state, {"reason": "deadline"}, command_id=cmd.id, plan_id=cmd.plan_id)

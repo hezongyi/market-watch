@@ -7,13 +7,13 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
 from .domain import digest, fail
+from .events import event
 from .exits import fixed_lots, fractional_lots
 from .managed_exit import check_existing_tp, evaluate
 from .market_basis import level_quote
 from .order_target import contract
 from .position_watch import level_observation
 from .revisions import level_details, owner
-from .service import event
 
 
 def next_exit(db, plan, spec, conditions):
@@ -364,7 +364,7 @@ def freeze(db,acct,plan,spec,step,observation=None):
 
 def advance(db,acct,plan,spec,step,row, *, reconcile_only=False):
     from .commands import register
-    from .management import resolve_position
+    from .order_positions import resolve_position
 
     items = [dict(item) for item in row.evidence["targets"]]
     deadline = spec.bounded(row.evidence["trigger"].get("execution_deadline") or spec.expires_at or row.evidence["trigger"].get("observed_at",0)+30_000)

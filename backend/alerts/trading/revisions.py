@@ -142,7 +142,7 @@ def owner(db, acct, position_id):
 
 
 def inspect_position(db, acct, plan, candidate):
-    from .management import filled_order, remaining_position
+    from .order_positions import filled_order, remaining_position
 
     prior = db.get(m.Revision, (plan.id, plan.approved_version))
     original = PlanSpec.model_validate(prior.spec)

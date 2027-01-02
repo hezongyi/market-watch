@@ -250,7 +250,7 @@ def _advance(db, acct, plan, spec, step, state, at, defer_stop=False):
             state["replace_after_rejection"] = True
         state.pop("pending_update")
     if state.get("filled"):
-        from .management import remaining_position
+        from .order_positions import remaining_position
 
         if not order:
             fail("POSITION_UNVERIFIED", "Missing original entry")

@@ -173,7 +173,7 @@ def confirmed(db, cmd):
 
 def finish_flat(db, acct, plan):
     """A disappeared ticket alone is never proof of a full exit."""
-    from .service import event
+    from .events import event
 
     if acct.snapshot.get("reconcile_next_snapshot"):
         return False
@@ -527,7 +527,7 @@ def restore_legs(db, acct, source, pos):
 def restore_missing_legacy_links(db,acct):
     """Repair only a legacy journal that uniquely proves today's exact remainder."""
     from ..capabilities.context import CapabilityError
-    from .management import remaining_position
+    from .order_positions import remaining_position
 
     for pos,source in db.execute(select(m.Position,m.Command).join(m.Command,
             (m.Command.id==m.Position.origin_key)&(m.Command.account_id==m.Position.account_id))
@@ -575,7 +575,7 @@ def settle_broker_exits(db, acct, snapshot):
     from ..storage import now_ms
     from .archive import broker_fact, natural_key, stamp
     from .domain import ACTIVE
-    from .service import event
+    from .events import event
 
     if (not snapshot.get("broker_online") or not snapshot.get("complete") or snapshot.get("errors")
             or snapshot.get("reconcile_next_snapshot") or not snapshot.get("history")):

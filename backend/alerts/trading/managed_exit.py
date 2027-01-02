@@ -532,7 +532,7 @@ def trail_candidate(db, acct, plan, step, at):
 
 def submit_trail(db, acct, plan, spec, step, evidence, at):
     from .commands import register
-    from .management import resolve_position
+    from .order_positions import resolve_position
     from .service import event
 
     occurrence = evidence["occurrence"]

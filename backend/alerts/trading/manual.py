@@ -68,7 +68,7 @@ def check_approval(db,acct,plan,step):
 
 
 def approve(db,acct,row,check,q):
-    from .service import event
+    from .events import event
 
     impacts=check.get("manual_impacts",[])
     expected=digest([row.id,row.version,q.digest,impacts]) if impacts else None
@@ -80,8 +80,8 @@ def approve(db,acct,row,check,q):
 
 
 def record(db,acct,cmd):
+    from .events import event
     from .positions import link
-    from .service import event
 
     if cmd.payload["action"] not in {"modify","close"}:
         return
@@ -116,8 +116,8 @@ def settle_closes(db, acct, plans):
     """A one-off close can run directly from approved without activation."""
     from decimal import Decimal
 
+    from .events import event
     from .reconciliation import matches
-    from .service import event
 
     candidates = {p.id: p for p in plans if p.state == "approved" and p.version == p.approved_version}
     snap = acct.snapshot

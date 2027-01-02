@@ -336,8 +336,8 @@ def _cancel(db, acct, plan, spec, step, data, at, rows, *, replace=False, cleanu
 
 def manage(db, acct, plan, spec, at, *, safety_only=False):
     from .entry_preparation import prepared
+    from .events import event
     from .pending_entry import _state
-    from .service import event
 
     step = spec.steps[0]
     saved = state(db, plan, step.id)

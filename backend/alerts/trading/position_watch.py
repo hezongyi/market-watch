@@ -89,9 +89,9 @@ def level_observation(order, quote, condition):
 
 def reconcile_holding(db, acct, plan):
     from ..capabilities.context import CapabilityError
-    from .management import remaining_position
+    from .events import event
+    from .order_positions import remaining_position
     from .reconciliation import matches
-    from .service import event
 
     row = db.get(m.ConditionState, (plan.id, plan.approved_version, "holding"))
     if not row or not row.evidence.get("anchor"):

@@ -57,7 +57,7 @@ def fact(db, plan, key):
 
 
 def store(db, acct, plan, step, state):
-    from .service import event
+    from .events import event
 
     row = fact(db, plan, step.id)
     old = row.evidence if row else {}
@@ -442,7 +442,7 @@ def partial_facts(db, acct, plan, state, opening, pos, order, history):
         return
     # The original receipt and PositionOrder remain immutable. Count the
     # cumulative volume once without creating a second assignment or tier.
-    from .service import event
+    from .events import event
     child = fact(db, plan, opening.step_id)
     if not child or child.evidence.get("position_id") != pos.id:
         return
@@ -472,7 +472,7 @@ def settle(db, acct, plan, step, state, at):
                 and any(o["ticket"] == cmd.payload["ticket"] and o["status"] == "position"
                         and matches(opening.result["order"], o, command_id=opening.id)
                         for o in snap["orders"])):
-            from .service import event
+            from .events import event
             cmd.state, cmd.updated_at = "expired", at
             event(db, acct, "command_expired", {"reason": "filled_before_cancel"},
                   command_id=cmd.id, plan_id=plan.id)
