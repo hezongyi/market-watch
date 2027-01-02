@@ -350,8 +350,9 @@ def test_legacy_frozen_validation_cannot_claim_signed_watch():
     assert rolling_issue(data) is None
 
 
-@pytest.mark.parametrize("queued", [False, True])
-def test_missing_signed_history_blocks_rolling_and_dispatch(setup_watch, queued):
+@pytest.mark.parametrize("missing", ["rolling", "queued", "grant", "start", "future"])
+def test_missing_signed_history_blocks_rolling_and_dispatch(setup_watch, missing):
+    queued = missing != "rolling"
     from alerts.trading import bridge, management, trend_pending
 
     rt, spec = setup_watch("demo")
@@ -372,7 +373,15 @@ def test_missing_signed_history_blocks_rolling_and_dispatch(setup_watch, queued)
         row = db.get(m.Plan, pid)
         grant = entry_preparation.prepared(db, row)
         assert grant.value["watch_v1"] and "history_gaps" in grant.value
-        grant.value = {k: v for k, v in grant.value.items() if k != "history_gaps"}
+        if missing == "grant":
+            db.delete(grant)
+            db.flush()
+        elif missing in ("start", "future"):
+            grant.value = dict(
+                grant.value, started_at=None if missing == "start" else rt.tape.at + 1
+            )
+        else:
+            grant.value = {k: v for k, v in grant.value.items() if k != "history_gaps"}
         if queued:
             assert bridge.dispatch(db, service.account(db, ACCOUNT), 1) is None
         else:

@@ -73,6 +73,10 @@ def target(db, acct, plan, spec, step, at, live=None):
     comparison = entry_signal.verify_source(db, acct, step, at)
     from .entry_preparation import prepared
     grant = prepared(db, plan) if spec.touch else None
+    if spec.touch:
+        started = grant.value.get("started_at") if grant and isinstance(grant.value, dict) else None
+        if type(started) is not int or not 0 < started <= at:
+            fail("NOT_APPROVED", "缺少有效值守起点，请核对原计划")
     from .execution_inputs import HISTORY_MISSING, ApprovedHistory
     try:
         history = ApprovedHistory.read(grant.value if grant else {})
