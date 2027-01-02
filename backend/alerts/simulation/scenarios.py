@@ -106,7 +106,9 @@ class Scenario(Runtime):
             seed(
                 db,
                 self.terminal.snapshot(),
-                self.data["bars"][0]["start"],
+                self.data["bars"][0]["start"]
+                if self.data["bars"]
+                else signal["points"][0]["start"],
                 symbol=self.symbol,
                 composite=signal["composite_id"],
                 revision=signal["revision_id"],

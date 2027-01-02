@@ -98,6 +98,11 @@ def test_recovery_does_not_change_order_evidence():
         )
         db.add(event)
         assert closed_market.stable(db, acct, row, data, 100)
+        event.kind = "workflow_issue"
+        db.flush()
+        assert not closed_market.stable(db, acct, row, data, 100)
+        data["check"] = {"snapshot_simulation": True}
+        assert closed_market.stable(db, acct, row, data, 100)
         event.kind = "command_confirmed"
         assert not closed_market.stable(db, acct, row, data, 100)
 
@@ -190,3 +195,36 @@ def test_virtual_week_matches_dealer_including_maintenance(symbol):
         assert scheduled_open(instant(t), Calendar.NY17, gold=symbol == "XAUUSD") == (
             not any(s["start"] <= minute < s["end"] for s in spans)
         )
+
+
+def test_snapshot_continuation_without_holiday_proof(monkeypatch):
+    data = validation_fixture()
+    signal = schemas.PlanSpec.model_validate(data["spec"]).steps[0].condition.signal
+    end = data["bars"][-1]["end"]
+    data["quote"]["observed_at"] = end - 62000
+    data["at"] = end + 25 * HOUR
+    data["check"] = dict(symbol="EURUSD", blockers=["QUOTE_STALE"])
+    monkeypatch.setattr(
+        closed_market.managed_exit,
+        "scheduled_bars",
+        lambda db, src, a, b: ((t, t + HOUR) for t in range(a, b, HOUR)),
+    )
+
+    def project(bars):
+        return closed_market.snapshot_window(
+            None, signal, bars, data["quote"], data["check"], data["at"], []
+        )
+
+    data["closed_interval"] = project(data["bars"])
+    assert data["closed_interval"] == [end, data["at"]]
+    assert data["check"]["snapshot_simulation"] and data["check"]["blockers"] == ["QUOTE_STALE"]
+    assert data["quote"]["observed_at"] == end - 62000
+    report = execute(dict(action="quick", frozen=data))
+    assert report["verdict"] == "passed", [(c["code"], c["reason"]) for c in report["cases"]]
+    for removed in (1, 2):
+        with pytest.raises(CapabilityError, match="等待最新收盘"):
+            project(data["bars"][:-removed])
+        assert data["check"]["missing_period"][0] == end - removed * HOUR
+    data["quote"]["observed_at"] = data["at"] + 1
+    with pytest.raises(CapabilityError, match="时间"):
+        project(data["bars"])

@@ -137,7 +137,7 @@ def seed(
                 dict(
                     start=st.instant(left).isoformat(),
                     end=st.instant(right).isoformat(),
-                    reason="Verified closed interval in frozen validation input",
+                    reason="Isolated simulation interval without generated bars",
                     source=evidence,
                 )
             ],

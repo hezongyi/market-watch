@@ -141,6 +141,7 @@ type Report = {
     last_bar_end?: number;
     missing_period?: number[];
     simulated_open?: number;
+    snapshot_simulation?: boolean;
     market_open?: boolean;
     workflow?: {
       watch_reliable?: boolean;
@@ -552,6 +553,11 @@ function Panel({ account, plan, draft, current, candidate }: Props) {
                 {report.mode === "quick" && (
                   <section aria-live="polite">
                     <strong>模拟执行结果 · {title(report)}</strong>
+                    {report.check.snapshot_simulation && report.check.quote_at && (
+                      <small>
+                        基于 {time(report.check.quote_at)} 的最后报价模拟续接，仅验证规则
+                      </small>
+                    )}
                     {report.check.last_bar_end && (
                       <small>
                         已确认收盘柱截至 {time(report.check.last_bar_end)}
