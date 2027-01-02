@@ -6,12 +6,11 @@ from sqlalchemy import select
 
 from ..storage import now_ms
 from . import models as m
+from . import order_reports
 from .broker_contract import fence
 from .broker_contract import minute_early as minute_early
 from .domain import fail
 from .events import event
-from .order_reports import receipt as receipt
-from .order_reports import verify_pending_expiry
 
 
 def connect(db, acct, token):
@@ -140,6 +139,14 @@ def sync(db, acct, generation, snapshot, *, sessions=None):
             m.Command.account_id == acct.id, m.Command.state == "unknown"
         )):
             verify_pending_expiry(db, acct, cmd)
+
+
+def receipt(db, acct, generation, body):
+    return order_reports.receipt(db, acct, generation, body, clock=now_ms)
+
+
+def verify_pending_expiry(db, acct, cmd):
+    return order_reports.verify_pending_expiry(db, acct, cmd, clock=now_ms)
 
 
 def dispatch(db, acct, generation):

@@ -4,14 +4,13 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from ..storage import now_ms
 from . import models as m
 from .broker_contract import fence, minute_early
 from .domain import FRESH_MS, TERMINAL, digest, fail
 from .events import event
 
 
-def verify_pending_expiry(db, acct, cmd):
+def verify_pending_expiry(db, acct, cmd, *, clock):
     """Recheck an MT4 expiry discrepancy against a newer exact broker snapshot."""
     from .schemas import Receipt
 
@@ -36,8 +35,8 @@ def verify_pending_expiry(db, acct, cmd):
         or not snap.get("broker_online")
         or snap.get("reconcile_next_snapshot")
         or not snap.get("captured_at")
-        or not 0 <= now_ms() - snap["captured_at"] <= FRESH_MS
-        or expected <= now_ms()
+        or not 0 <= clock() - snap["captured_at"] <= FRESH_MS
+        or expected <= clock()
     ):
         return
     if snap["captured_at"] <= cmd.updated_at:
@@ -75,11 +74,15 @@ def verify_pending_expiry(db, acct, cmd):
     evidence = {k: v for k, v in prior.items() if k != "protection_violations"}
     evidence.update(order=current, journal_order=original, expiry_verified_at=snap["captured_at"])
     receipt(
-        db, acct, acct.generation, Receipt(command_id=cmd.id, state="succeeded", evidence=evidence)
+        db,
+        acct,
+        acct.generation,
+        Receipt(command_id=cmd.id, state="succeeded", evidence=evidence),
+        clock=clock,
     )
 
 
-def receipt(db, acct, generation, body):
+def receipt(db, acct, generation, body, *, clock):
     fence(acct, generation)
     cmd = db.get(m.Command, body.command_id)
     if not cmd or cmd.account_id != acct.id:
@@ -124,7 +127,7 @@ def receipt(db, acct, generation, body):
             **acct.snapshot,
             "broker_halts": {
                 **acct.snapshot.get("broker_halts", {}),
-                symbol: {"at": now_ms(), "command": cmd.id},
+                symbol: {"at": clock(), "command": cmd.id},
             },
         }
         event(
@@ -153,7 +156,7 @@ def receipt(db, acct, generation, body):
         ):
             # A legacy terminal may still replay a history-only match.
             cmd.state = "unknown"
-            cmd.updated_at = now_ms()
+            cmd.updated_at = clock()
             cmd.result = {
                 **body.evidence,
                 "confirmation_violations": ["legacy_cancellation_identity_missing"],
@@ -174,7 +177,7 @@ def receipt(db, acct, generation, body):
             and digest([fact.ticket, fact.order_type, fact.open_time or fact.broker_time])
             != cmd.payload["expected_identity"]
         ):
-            cmd.state, cmd.updated_at = "unknown", now_ms()
+            cmd.state, cmd.updated_at = "unknown", clock()
             cmd.result = {**body.evidence, "confirmation_violations": ["ticket_identity_changed"]}
             event(
                 db,
@@ -189,7 +192,7 @@ def receipt(db, acct, generation, body):
         if action == "cancel" and (
             fact.ticket != cmd.payload["ticket"] or fact.status != "cancelled"
         ):
-            cmd.state, cmd.updated_at = "unknown", now_ms()
+            cmd.state, cmd.updated_at = "unknown", clock()
             cmd.result = {
                 **body.evidence,
                 "confirmation_violations": ["cancellation_not_confirmed"],
@@ -219,7 +222,7 @@ def receipt(db, acct, generation, body):
                     for k in ("lots", "open_price", "sl", "tp")
                 )
             ):
-                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.state, cmd.updated_at = "unknown", clock()
                 cmd.result = {
                     **body.evidence,
                     "confirmation_violations": ["remainder_protection_mismatch"],
@@ -250,7 +253,7 @@ def receipt(db, acct, generation, body):
                     for key in ("lots", "open_price", "sl", "tp")
                 )
             ):
-                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.state, cmd.updated_at = "unknown", clock()
                 cmd.result = {
                     **body.evidence,
                     "confirmation_violations": ["protection_modification_mismatch"],
@@ -358,7 +361,7 @@ def receipt(db, acct, generation, body):
                 from .money import usd_tick_value
 
                 try:
-                    rate = usd_tick_value(acct, rule, now_ms())
+                    rate = usd_tick_value(acct, rule, clock())
                 except CapabilityError:
                     rate = None
                     violations.append("filled_currency_conversion_unknown")
@@ -375,7 +378,7 @@ def receipt(db, acct, generation, body):
                     if costs := entry_cost(db, acct, revision, cmd):
                         from .opening_policy import fee_usd
 
-                        risk += fee_usd(acct, costs, fact.lots, now_ms(), fact.commission)
+                        risk += fee_usd(acct, costs, fact.lots, clock(), fact.commission)
                     if risk > D(cmd.payload["max_loss_usd"]):
                         violations.append("filled_risk_outside_approved_limit")
                     total = risk
@@ -402,8 +405,8 @@ def receipt(db, acct, generation, body):
                         try:
                             from .money import reserved_fee
 
-                            other_tick = usd_tick_value(acct, contract, now_ms())
-                            total += reserved_fee(acct, other, now_ms())
+                            other_tick = usd_tick_value(acct, contract, clock())
+                            total += reserved_fee(acct, other, clock())
                         except CapabilityError:
                             violations.append("filled_account_risk_unknown")
                             break
@@ -431,7 +434,7 @@ def receipt(db, acct, generation, body):
                     if total > D(revision.spec["max_account_risk_usd"]):
                         violations.append("filled_account_risk_outside_approved_limit")
             if violations:
-                cmd.state, cmd.updated_at = "unknown", now_ms()
+                cmd.state, cmd.updated_at = "unknown", clock()
                 cmd.result = {**body.evidence, "protection_violations": violations}
                 event(
                     db,
@@ -447,7 +450,7 @@ def receipt(db, acct, generation, body):
                 )
                 return
     changed = cmd.state != body.state
-    cmd.state, cmd.result, cmd.updated_at = body.state, body.evidence, now_ms()
+    cmd.state, cmd.result, cmd.updated_at = body.state, body.evidence, clock()
     if changed and body.state == "succeeded" and acct.snapshot:
         from .positions import confirmed
         from .reconciliation import record_snapshot
