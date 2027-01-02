@@ -266,3 +266,39 @@ def test_practice_window_and_estimate_permission(monkeypatch):
     _, page = playback.prepare(None, q, {})
     assert page["allow_gaps"]
     assert windows == [(START - 28 * playback.DAY, START)] * 2
+
+
+def test_practice_route_carries_explicit_estimate_policy(database, monkeypatch):
+    from types import SimpleNamespace
+
+    from alerts.simulation import playback
+    from alerts.trading.api import router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    version = SimpleNamespace(start=0, end=START, cursor=START)
+    monkeypatch.setattr(playback, "verify", lambda *_: (version, "EURUSD"))
+    monkeypatch.setattr(playback, "prices", lambda *args: [bar(START - 60000)])
+    app = FastAPI()
+    app.include_router(router(lambda: "fixture"))
+    params = dict(
+        source="history", balance=10000, frame="H1", at=START, model=MODEL, allow_gaps=True
+    )
+    request = dict(action="create", version=0, idempotency_key="estimated", params=params)
+    with TestClient(app) as client:
+        path = "/api/trading/practice"
+        response = client.post(path, json=request)
+        assert response.status_code == 200, response.text
+        ids = {k: response.json()[k] for k in ("session_id", "account_id")}
+        view = (
+            client.post(
+                path, json=dict(**ids, action="inspect", version=0, idempotency_key="inspect")
+            )
+            .raise_for_status()
+            .json()
+        )
+        assert view["playback"]["allow_gaps"] is True and view["playback"]["model"] == MODEL
+        for invalid in (dict(params, model=None), dict(params, allow_gaps=1)):
+            bad = dict(request, idempotency_key="bad", params=invalid)
+            assert client.post(path, json=bad).status_code == 409
+        assert client.post("/api/trading/simulations", json=request).status_code == 403

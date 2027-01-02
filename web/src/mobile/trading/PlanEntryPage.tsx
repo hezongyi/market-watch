@@ -528,7 +528,7 @@ export default function PlanEntryPage({ preset, session, account, identity, temp
     setMissed("wait"); setInvalidPrice("");
     setPoints([]); setTarget(""); setSl(""); setTp(""); setShowTp(false); setPendingKind(entry?.intent.order_type?.endsWith("_limit")?"limit":"auto");
     if (!deadlines.current.entry && !dirty) setHours("168");
-    if (item.body.management_end==="until_flat" && continuousAvailable) {
+    if (item.body.management_end==="until_flat") {
       deadlines.current.management=undefined; setDays("");
     }
     setBudget(item.body.steps.find(step => step.module === "entry")?.intent.sizing === "risk_budget_usd_v1");

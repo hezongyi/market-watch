@@ -135,7 +135,7 @@ export default function PracticePage({ id }: { id?: string }) {
     } catch (e) {
       play(false);
       warn(errorMessage(e));
-      await client.refresh().catch(() => {});
+      if (id) await client.refresh().catch(() => {});
     } finally {
       lock(false);
     }

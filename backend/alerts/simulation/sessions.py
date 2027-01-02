@@ -57,7 +57,7 @@ class SimulationRequest(Input):
         elif not self.session_id or self.account_id != "sim-" + str(self.session_id):
             raise ValueError("请核对模拟账户")
         fields = {
-            "create": {"sample", "source", "frame", "at", "balance", "parent", "model"},
+            "create": {"sample", "source", "frame", "at", "balance", "parent", "model", "allow_gaps"},
             "quote": {"bid", "ask"},
             "preview": {"plan_id"},
             "advance": {"unit", "layout"},
