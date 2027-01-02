@@ -9,6 +9,7 @@ from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
 from .conditions import crossing
+from .coordination import bound_position, ordered_candidates
 from .domain import blockers, fail, verified_stop
 from .events import event
 from .market_basis import level_quote
@@ -70,29 +71,6 @@ def expiry_actions(db, acct, plan, spec, *, entry_closed, ended, capture):
         if ended and pending_expiry:
             plan.state = "expiring"
     return pending_expiry
-
-
-def _bound_position(db, plan, spec, alias):
-    if not alias:
-        return None
-    if alias in spec.positions:
-        return spec.positions[alias]
-    state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
-    if state and state.evidence.get("position_id"):
-        return state.evidence["position_id"]
-    return None
-
-
-def _step_positions(db, plan, spec, step):
-    if step.condition.capture:
-        return {_bound_position(db, plan, spec, step.id)} - {None}
-    if step.module == "add":
-        return set()
-    if step.targets:
-        ids = {_bound_position(db, plan, spec, alias) for alias in step.targets}
-    else:
-        ids = {_bound_position(db, plan, spec, step.intent.position_step)}
-    return {pid for pid in ids if pid}
 
 
 def tick(db, acct):
@@ -491,7 +469,7 @@ def tick(db, acct):
                         from .handoff import verified_order
 
                         for target in step.targets:
-                            pid = _bound_position(db, plan, spec, target)
+                            pid = bound_position(db, plan, spec, target)
                             if not pid and target in (spec.positions.keys() | spec.external.keys()):
                                 fail("MANAGEMENT_CONFLICT", "组内缺少已批准的持仓")
                             if pid and (pos := db.get(m.Position, pid)).status != "closed":
@@ -689,72 +667,7 @@ def tick(db, acct):
             record(db, plan, reason=waiting, input_at=observed)
         for step, current in ready:
             candidates.append({"plan": plan, "spec": spec, "step": step, "current": current})
-    for index, item in enumerate(candidates):
-        item["index"] = index
-    selected_reducing = set()
-    legacy_reduction = False
-    flat_positions = set()
-    for item in candidates:
-        if item["spec"].schema_version == 2 and item["step"].module == "exit":
-            positions = _step_positions(db, item["plan"], item["spec"], item["step"])
-            if item["step"].exit_scope:
-                selected_reducing |= positions
-            else:
-                legacy_reduction = legacy_reduction or bool(positions)
-            if item["step"].intent.close_remaining:
-                flat_positions |= positions
-    for item in candidates:
-        if item["spec"].schema_version != 2:
-            continue
-        step = item["step"]
-        if step.module == "add":
-            # A reducing exit has account-wide priority in this round. An add
-            # covered by it is permanently skipped rather than replayed later.
-            target = _bound_position(db, item["plan"], item["spec"], step.trigger)
-            if legacy_reduction or target in selected_reducing:
-                consume_group(db, acct, item["plan"], step, "REDUCTION_PRIORITY")
-                item["skip"] = True
-        elif not step.intent.close_remaining:
-            positions = _step_positions(db, item["plan"], item["spec"], step)
-            if positions and positions <= flat_positions:
-                if step.module != "protection":
-                    consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
-                item["skip"] = True
-    effective = [item for item in candidates if not item.get("skip")
-                 and item["plan"].state != "stopped"]
-
-    def key(item):
-        plan, spec, step = item["plan"], item["spec"], item["step"]
-        if spec.schema_version != 2:
-            # Legacy approvals explicitly ordered their steps.
-            return (0, item["index"])
-        if step.condition.capture:
-            sign = -1 if step.intent.order_type.startswith("buy") else 1
-            return (1, 2, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
-        from .coordination import candidate_tier
-        tier = candidate_tier(step)
-        if step.portions:
-            queue = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
-            if queue and queue.evidence.get("tightened_first"):
-                tier = 1.5
-        alias = step.trigger or step.intent.position_step
-        binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias)) if alias else None
-        position_id = (binding.evidence.get("position_id") if binding else None) or \
-            spec.positions.get(alias) or (spec.positions.get(step.trigger) if step.trigger else None) or ""
-        approval = db.get(m.Revision, (plan.id, plan.approved_version))
-        approval_at = approval.approved_at or 0
-        tightness = Decimal(0)
-        if step.module == "protection" and binding:
-            anchor = binding.evidence.get("anchor") or {}
-            if anchor:
-                tightness = Decimal((item["current"] or {}).get("stop") or step.intent.sl or anchor.get("open_price", "0")) * (
-                    -1 if anchor.get("order_type") == "buy" else 1)
-        if spec.opening_policy and step.module == "entry" and plan.id in preparations:
-            return (1, tier, tightness, preparations[plan.id].value.get("opening",{}).get("window") or spec.opening_policy.get("window") or spec.opening_policy["deadline"],
-                    preparations[plan.id].value.get("started_at") or approval_at, plan.id, step.id, plan.id)
-        return (1, tier, tightness, approval_at, step.priority, position_id, step.id, plan.id)
-
-    for item in sorted(effective, key=key):
+    for item in ordered_candidates(db, acct, candidates, preparations):
         if (item["step"].intent.action=="open" and not item["step"].condition.capture and item["step"].module!="add"
                 and additions and not blocking(db,acct.id)):
             if scale_engine.send(db,acct,additions):

@@ -113,3 +113,97 @@ def pending_risk(db, acct, plan):
             )
         )
     )
+
+
+def bound_position(db, plan, spec, alias):
+    if not alias:
+        return None
+    if alias in spec.positions:
+        return spec.positions[alias]
+    state = db.get(m.ConditionState, (plan.id, plan.approved_version, alias))
+    if state and state.evidence.get("position_id"):
+        return state.evidence["position_id"]
+    return None
+
+
+def _step_positions(db, plan, spec, step):
+    if step.condition.capture:
+        return {bound_position(db, plan, spec, step.id)} - {None}
+    if step.module == "add":
+        return set()
+    if step.targets:
+        ids = {bound_position(db, plan, spec, alias) for alias in step.targets}
+    else:
+        ids = {bound_position(db, plan, spec, step.intent.position_step)}
+    return {pid for pid in ids if pid}
+
+
+def ordered_candidates(db, acct, candidates, preparations):
+    """Resolve conflicts before submission, keeping legacy signed order intact."""
+    from .group_exit import consume as consume_group
+
+    for index, item in enumerate(candidates):
+        item["index"] = index
+    selected_reducing = set()
+    legacy_reduction = False
+    flat_positions = set()
+    for item in candidates:
+        if item["spec"].schema_version == 2 and item["step"].module == "exit":
+            positions = _step_positions(db, item["plan"], item["spec"], item["step"])
+            if item["step"].exit_scope:
+                selected_reducing |= positions
+            else:
+                legacy_reduction = legacy_reduction or bool(positions)
+            if item["step"].intent.close_remaining:
+                flat_positions |= positions
+    for item in candidates:
+        if item["spec"].schema_version != 2:
+            continue
+        step = item["step"]
+        if step.module == "add":
+            # A reducing exit has account-wide priority in this round. An add
+            # covered by it is permanently skipped rather than replayed later.
+            target = bound_position(db, item["plan"], item["spec"], step.trigger)
+            if legacy_reduction or target in selected_reducing:
+                consume_group(db, acct, item["plan"], step, "REDUCTION_PRIORITY")
+                item["skip"] = True
+        elif not step.intent.close_remaining:
+            positions = _step_positions(db, item["plan"], item["spec"], step)
+            if positions and positions <= flat_positions:
+                if step.module != "protection":
+                    consume_group(db, acct, item["plan"], step, "CLOSE_PRIORITY")
+                item["skip"] = True
+    effective = [item for item in candidates if not item.get("skip")
+                 and item["plan"].state != "stopped"]
+
+    def key(item):
+        plan, spec, step = item["plan"], item["spec"], item["step"]
+        if spec.schema_version != 2:
+            # Legacy approvals explicitly ordered their steps.
+            return (0, item["index"])
+        if step.condition.capture:
+            sign = -1 if step.intent.order_type.startswith("buy") else 1
+            return (1, 2, sign * Decimal(item["current"]["stop"]), 0, step.priority, "", step.id, plan.id)
+        tier = candidate_tier(step)
+        if step.portions:
+            queue = db.get(m.ConditionState, (plan.id, plan.approved_version, step.id))
+            if queue and queue.evidence.get("tightened_first"):
+                tier = 1.5
+        alias = step.trigger or step.intent.position_step
+        binding = db.get(m.ConditionState, (plan.id, plan.approved_version, alias)) if alias else None
+        position_id = (binding.evidence.get("position_id") if binding else None) or \
+            spec.positions.get(alias) or (spec.positions.get(step.trigger) if step.trigger else None) or ""
+        approval = db.get(m.Revision, (plan.id, plan.approved_version))
+        approval_at = approval.approved_at or 0
+        tightness = Decimal(0)
+        if step.module == "protection" and binding:
+            anchor = binding.evidence.get("anchor") or {}
+            if anchor:
+                tightness = Decimal((item["current"] or {}).get("stop") or step.intent.sl or anchor.get("open_price", "0")) * (
+                    -1 if anchor.get("order_type") == "buy" else 1)
+        if spec.opening_policy and step.module == "entry" and plan.id in preparations:
+            return (1, tier, tightness, preparations[plan.id].value.get("opening",{}).get("window") or spec.opening_policy.get("window") or spec.opening_policy["deadline"],
+                    preparations[plan.id].value.get("started_at") or approval_at, plan.id, step.id, plan.id)
+        return (1, tier, tightness, approval_at, step.priority, position_id, step.id, plan.id)
+
+    return sorted(effective, key=key)
