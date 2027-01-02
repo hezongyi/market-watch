@@ -50,3 +50,32 @@ def test_wire_command_requires_matching_dispatched_generation():
             command_frame(acct, invalid, 2, "100", None)
     with pytest.raises(CapabilityError, match="superseded"):
         command_frame(acct, cmd, 1, "100", None)
+
+
+def test_independent_entry_replay():
+    from dataclasses import replace
+
+    from alerts.trading.plan_engine import Decision, EntrySnapshot, Part, Target, evaluate
+
+    target = Target(("0.01",) * 3, "1.09780", "1.10000", "1.09200")
+    one = Part("pending", "0.01", "1.09780", "1.10000", "1.09200")
+    empty = EntrySnapshot((), (), False, False)
+    assert evaluate(empty).action == "price"
+    assert evaluate(empty, target) == Decision("open", 0)
+    entry = EntrySnapshot((one, one, Part("unsent")), target.amounts, False, False)
+    assert evaluate(entry, target) == Decision("open", 2)
+    assert evaluate(entry, replace(target, price="1.09779")) == Decision("modify", 0)
+    assert evaluate(entry, replace(target, tp="1.09201")).action == "replace"
+    assert evaluate(replace(entry, parts=(one,) * 3), target).action == "hold"
+    for status, expected in (
+        ("position", "manage"),
+        ("closed", "manage"),
+        ("active", "wait"),
+        ("unknown", "block"),
+        ("cancelled", "block"),
+    ):
+        facts = replace(entry, parts=(Part(status), one, Part("unsent")))
+        assert evaluate(facts, target).action == expected
+        assert evaluate(facts) == evaluate(facts, target)
+    flat = replace(entry, parts=(Part("closed"), Part("cancelled"), Part("unsent")))
+    assert evaluate(flat).action == "verify_flat"

@@ -52,3 +52,26 @@ class ApprovedHistory:
         if self.fields()["history_gaps"] != observed:
             return HISTORY_CHANGED
         return None
+
+
+def entry_snapshot(data, rows):
+    """Keep broker IDs in the order layer. An unsent replacement still has an original."""
+    from .plan_engine import EntrySnapshot, Part
+
+    return EntrySnapshot(
+        parts=tuple(
+            Part(
+                status=status,
+                lots=order.get("lots"),
+                price=order.get("open_price"),
+                sl=order.get("sl"),
+                tp=order.get("tp"),
+                filled=bool(order.get("filled_lots")),
+                replacing=status == "unsent" and bool(order.get("ticket")),
+            )
+            for status, order, _ in rows
+        ),
+        allocation=tuple(part["lots"] for part in data["parts"]),
+        triggered=bool(data.get("triggered")),
+        resizing=bool(data.get("resizing")),
+    )

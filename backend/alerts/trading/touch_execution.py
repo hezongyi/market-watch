@@ -8,11 +8,13 @@ from sqlalchemy import select
 from ..capabilities.context import CapabilityError
 from ..storage import now_ms
 from . import models as m
+from . import plan_engine
 from .candle_pending import cursor, verify_gap
 from .capture_management import _action_for_ticket
 from .commands import blocking, register
 from .domain import digest, fail, order_hash
 from .entry_signal import check_pending_side
+from .execution_inputs import entry_snapshot
 from .order_target import budget_entry, contract, rolling_entry
 from .supervision import record
 from .touch import allocate, enabled, facts, require_gtc, state
@@ -46,8 +48,13 @@ def _target(db, acct, plan, spec, step, at, tickets):
         signed = PlanSpec.model_validate(approved.spec)
         if not signed.touch or signed != spec or step != signed.steps[0]:
             fail("REVIEW_CHANGED", "仅允许当前批准版本继续值守")
-        plan = SimpleNamespace(id=plan.id, account_id=plan.account_id, state=plan.state,
-                               version=plan.approved_version, approved_version=plan.approved_version)
+        plan = SimpleNamespace(
+            id=plan.id,
+            account_id=plan.account_id,
+            state=plan.state,
+            version=plan.approved_version,
+            approved_version=plan.approved_version,
+        )
     from .touch import reserved
 
     remaining = D(spec.max_account_risk_usd) - reserved(db, acct, plan.id)
@@ -165,12 +172,6 @@ def _pending(rows):
     return {o["ticket"] for status, o, _ in rows if status == "pending"}
 
 
-def _filled(rows):
-    return any(
-        status in {"position", "closed"} or order.get("filled_lots") for status, order, _ in rows
-    )
-
-
 def verify(db, acct, cmd, run):
     """Re-evaluate the allocation before an irreversible broker call."""
     from .schemas import PlanSpec
@@ -213,7 +214,7 @@ def verify(db, acct, cmd, run):
     if (
         plan.state != "active"
         or data.get("triggered")
-        or _filled(rows)
+        or entry_snapshot(data, rows).has_fill
         or any(s == "unknown" for s, _, _ in rows)
     ):
         fail("CAPTURE_REQUOTE", "该次入场已触发或状态待确认")
@@ -343,7 +344,8 @@ def manage(db, acct, plan, spec, at, *, safety_only=False):
     saved = state(db, plan, step.id)
     data = deepcopy(saved) if saved else dict(parts=[], triggered=False)
     rows = facts(db, acct, plan, data)
-    if _filled(rows):
+    snapshot = entry_snapshot(data, rows)
+    if snapshot.has_fill:
         data["triggered"] = True
         data.pop("refused", None)
 
@@ -425,15 +427,11 @@ def manage(db, acct, plan, spec, at, *, safety_only=False):
                 return action
         if safety_only:
             return action
-        if data["triggered"]:
+        decision = plan_engine.evaluate(snapshot)
+        if decision.action in {"manage", "verify_flat"}:
             from .coordination import pending_risk
 
-            if (
-                not pending
-                and rows
-                and all(s in {"closed", "cancelled", "unsent", "rejected"} for s, _, _ in rows)
-                and not pending_risk(db, acct, plan)
-            ):
+            if decision.action == "verify_flat" and not pending_risk(db, acct, plan):
                 if not db.scalar(
                     select(m.Assignment.position_id).where(m.Assignment.plan_id == plan.id).limit(1)
                 ):
@@ -447,15 +445,11 @@ def manage(db, acct, plan, spec, at, *, safety_only=False):
                         key=f"flat:{plan.id}:{plan.approved_version}",
                     )
             return action
-        if any(s == "cancelled" for s, _, _ in rows):
-            fail("RECONCILIATION_REQUIRED", "券商已撤单，禁止自动补挂")
-        if any(s == "active" for s, _, _ in rows):
+        if decision.action == "block":
+            fail(decision.reason, "券商已撤单，禁止自动补挂")
+        if decision.action == "wait":
             return action
-        if (
-            data.get("resizing")
-            and pending
-            and any(s == "unsent" and o.get("ticket") for s, o, _ in rows)
-        ):
+        if decision.action == "replace":
             target(db, acct, plan, spec, step, at, pending)
             return _cancel(db, acct, plan, spec, step, data, at, rows, replace=True)
         total, proof = target(db, acct, plan, spec, step, at, pending)
@@ -463,15 +457,13 @@ def manage(db, acct, plan, spec, at, *, safety_only=False):
             verify_gap(acct, total, data["cursor"], at)
         _cap(spec, total)
         amounts = allocate(total["lots"], spec.entry_policy.parts, contract(acct, step.intent))
-        if pending and (
-            amounts != [p["lots"] for p in data["parts"]]
-            or any(
-                D(o[k]) != D(total.get(k) or 0)
-                for s, o, _ in rows
-                if s == "pending"
-                for k in ("sl", "tp")
-            )
-        ):
+        target_terms = plan_engine.Target(
+            tuple(amounts), total["price"], total.get("sl") or "0", total.get("tp") or "0"
+        )
+        decision = plan_engine.evaluate(snapshot, target_terms)
+        if decision.action == "block":
+            fail(decision.reason, "挂单手数已变化")
+        if decision.action == "replace":
             data["resizing"] = True
             return _cancel(db, acct, plan, spec, step, data, at, rows, replace=True)
         if not pending:
@@ -487,25 +479,23 @@ def manage(db, acct, plan, spec, at, *, safety_only=False):
         if at - data.get("evaluated_at", 0) >= 5000 or not saved or saved.get("target") != total:
             data.update(evaluated_at=at, last_confirmed_at=acct.snapshot["captured_at"])
         record(db, plan)
-        for index, part in enumerate(data["parts"]):
-            if index >= len(rows) or rows[index][0] in {"unsent", "rejected"}:
-                return _enqueue(
-                    db, acct, plan, spec, step, at, data, index, _part_payload(total, part), proof
-                )
-            order = rows[index][1]
-            if D(order["lots"]) != D(part["lots"]):
-                fail("TICKET_CONFLICT", "挂单手数已变化")
-            if D(order["open_price"]) != D(total["price"]):
+        if decision.action in {"open", "modify"}:
+            index = decision.index
+            part = data["parts"][index]
+            if decision.action == "open":
+                payload = _part_payload(total, part)
+            else:
+                order = rows[index][1]
                 check_pending_side(
                     dict(total, price=order["open_price"]),
                     acct.snapshot["quotes"][total["symbol"]],
                     at,
                 )
-                update = _action_for_ticket(
+                payload = _action_for_ticket(
                     acct, step, order["ticket"], "modify", price=total["price"]
                 )
-                update.update(gtc=True, max_loss_usd=_bound(part, total))
-                return _enqueue(db, acct, plan, spec, step, at, data, index, update, proof)
+                payload.update(gtc=True, max_loss_usd=_bound(part, total))
+            return _enqueue(db, acct, plan, spec, step, at, data, index, payload, proof)
         data.pop("cursor", None)
         save()
     except CapabilityError as exc:
