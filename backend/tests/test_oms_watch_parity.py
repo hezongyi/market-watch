@@ -348,3 +348,86 @@ def test_legacy_frozen_validation_cannot_claim_signed_watch():
     assert rolling_issue(data) is None
     value.clear()
     assert rolling_issue(data) is None
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_missing_signed_history_blocks_rolling_and_dispatch(setup_watch, queued):
+    from alerts.trading import bridge, management, trend_pending
+
+    rt, spec = setup_watch("demo")
+    set_history(rt, "full" if queued else "gap")
+    spec["steps"][0]["condition"]["signal"]["points"][1]["price"] = "1.09795"
+    with rt.factory.begin() as db:
+        pid = start(db, spec)
+    if queued:
+        with rt.factory.begin() as db:
+            management.tick(db, service.account(db, ACCOUNT))
+            assert db.query(m.Command).filter_by(state="accepted").count() == 1
+    else:
+        rt.pump()
+        assert len(rt.terminal.snapshot()["orders"]) == 3
+        set_history(rt, "full")
+    before = rt.terminal.snapshot()["orders"]
+    with rt.factory.begin() as db:
+        row = db.get(m.Plan, pid)
+        grant = entry_preparation.prepared(db, row)
+        assert grant.value["watch_v1"] and "history_gaps" in grant.value
+        grant.value = {k: v for k, v in grant.value.items() if k != "history_gaps"}
+        if queued:
+            assert bridge.dispatch(db, service.account(db, ACCOUNT), 1) is None
+        else:
+            _, approved = entry_preparation.latest(db, row)
+            with pytest.raises(CapabilityError, match="缺少审批"):
+                trend_pending.target(
+                    db, service.account(db, ACCOUNT), row, approved, approved.steps[0], rt.tape.at
+                )
+    assert not rt.pump()
+    assert rt.terminal.snapshot()["orders"] == before
+
+
+@pytest.mark.parametrize("filled", [False, True])
+def test_bad_entry_history_only_excluded_when_exit_only(setup_watch, filled):
+    from alerts.simulation.freeze import freeze, stamp
+    from alerts.simulation.jobs import Request
+
+    rt, spec = setup_watch("demo")
+    set_history(rt, "full")
+    with rt.factory.begin() as db:
+        pid = start(db, spec)
+    rt.pump()
+    if filled:
+        _, blocked = advance(
+            rt, dict(symbol="EURUSD", at=rt.tape.at + 60000, bars=[bar(rt.tape.at, "1.09800")])
+        )
+        assert not blocked
+    with rt.factory.begin() as db:
+        acct = service.account(db, ACCOUNT)
+        grant = entry_preparation.prepared(db, db.get(m.Plan, pid))
+        grant.value = {**grant.value, "history_gaps": "bad"}
+        req = Request(
+            account_id=ACCOUNT,
+            plan_id=pid,
+            version=1,
+            snapshot=stamp(acct),
+            origin="current",
+            mode="quick",
+            idempotency_key="current",
+        )
+        data = freeze(db, acct, req)
+        if filled:
+            assert not data["missing"]
+            assert "审批历史" in data["check"]["entry_history_issue"]
+            assert (
+                "history_gaps"
+                not in data["current"]["facts"][st.Preference.__tablename__][0]["value"]
+            )
+        else:
+            assert any("审批历史" in m for m in data["missing"])
+    if filled:
+        from alerts.simulation.scenarios import exercise, scenario
+        from fastapi.encoders import jsonable_encoder
+
+        with scenario(jsonable_encoder(data)) as copy:
+            result = exercise(copy, "Q05")
+            assert result["outcome"] == "passed", result["reason"]
+        assert all(o["status"] == "position" for o in rt.terminal.snapshot()["orders"])

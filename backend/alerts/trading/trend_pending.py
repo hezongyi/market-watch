@@ -73,11 +73,14 @@ def target(db, acct, plan, spec, step, at, live=None):
     comparison = entry_signal.verify_source(db, acct, step, at)
     from .entry_preparation import prepared
     grant = prepared(db, plan) if spec.touch else None
-    from .execution_inputs import ApprovedHistory
+    from .execution_inputs import HISTORY_MISSING, ApprovedHistory
     try:
         history = ApprovedHistory.read(grant.value if grant else {})
     except ValueError:
         fail("ANALYSIS_INPUT_PENDING", "审批历史缺口记录无效，请核对原计划")
+    if (not history.bound and grant and grant.value.get("watch_v1")
+            and entry_signal.watch_history(db, acct, step.intent.symbol, source)):
+        fail("ANALYSIS_INPUT_PENDING", HISTORY_MISSING)
     line = projection(db, acct, step, at, history.bound)
     if issue := history.issue(line.get("history_gaps")):
         fail("ANALYSIS_INPUT_PENDING", issue)

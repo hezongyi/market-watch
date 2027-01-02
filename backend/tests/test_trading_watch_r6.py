@@ -157,7 +157,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
     monkeypatch.setattr(managed_exit, "verify_plan_trends", lambda *a, **kw: None)
     monkeypatch.setattr(entry_signal, "verify_source", lambda *a: {"bid": "1.10000"})
     line = {"price": "1.10200" if buy else "1.09800", "reference_end": 1}
-    monkeypatch.setattr(trend_pending, "projection", lambda *a: line.copy())
+    monkeypatch.setattr(trend_pending, "projection", lambda *a: dict(line, history_gaps=[]) if len(a) > 4 and a[4] else line.copy())
     broker.broker_time = "2026.12.31 10:00:00"  # Native timestamp required for history matching.
     body = trend("buy_stop" if buy else "sell_stop")
     first = body["steps"][0]
