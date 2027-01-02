@@ -54,7 +54,7 @@ def test_legacy_close_waits_for_final_minute(monkeypatch):
 
     page = {"bars": []}
     monkeypatch.setattr(composite_series, "read_window", lambda *a, **kw: page)
-    db = NS()
+    db = NS(info={})
     sample = dict(
         input_revision=2728,
         bar=dict(
@@ -504,9 +504,9 @@ def test_sparse_invalidation_waits_for_tail(monkeypatch):
 
     monkeypatch.setattr(composite_series, "read_window", window)
     with pytest.raises(CapabilityError, match="尾"):
-        trend_pending.invalidated(None, step, 0, {}, end)
+        trend_pending.invalidated(NS(info={}), step, 0, {}, end)
     bar.update(complete=True, close="1.09")
-    assert not trend_pending.invalidated(None, step, 0, {}, end)
+    assert not trend_pending.invalidated(NS(info={}), step, 0, {}, end)
 
 
 def test_sparse_tail_from_immutable_history(database, monkeypatch):
