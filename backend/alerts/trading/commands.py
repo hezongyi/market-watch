@@ -62,6 +62,14 @@ def upgrade_target(db, acct, plan, payload):
             "expected_identity":digest([order["ticket"],order["order_type"],order.get("open_time") or order["broker_time"]])}
 
 
+def check_risk(db, acct, plan, payload, at, account_limit):
+    """Recompute reservations on both registration and dispatch."""
+    from .touch import available_limit
+
+    limit = available_limit(db, acct, plan, payload, account_limit)
+    check_intent(acct, payload, at, risk_limit=limit)
+
+
 def register(db, acct, plan, spec, step, payload, *, at, request_id, command_step, intent_hash, deadline, evidence, wait_before_send=False):
     from .events import event
 
@@ -75,8 +83,7 @@ def register(db, acct, plan, spec, step, payload, *, at, request_id, command_ste
         from .positions import require_unclaimed
         require_unclaimed(db,acct,payload["ticket"],plan.id)
     payload = upgrade_target(db,acct,plan,payload)
-    from .touch import available_limit
-    check_intent(acct, payload, at, risk_limit=available_limit(db,acct,plan,payload,spec.max_account_risk_usd))
+    check_risk(db, acct, plan, payload, at, spec.max_account_risk_usd)
     if spec.schema_version == 2 and step.module == "entry":
         from .initial import check_entry_risk
         check_entry_risk(acct, spec, step, payload, at)

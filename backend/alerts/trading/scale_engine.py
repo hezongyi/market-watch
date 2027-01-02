@@ -349,7 +349,7 @@ def verified_expiration(snapshot, order, original, approved):
 
     actual = order.get("expiration")
     prior = original.get("expiration")
-    from .bridge import minute_early
+    from .broker_contract import minute_early
 
     if not actual or not prior or not approved or not (
         0 <= approved - prior < 60000 or minute_early(snapshot.get("identity", {}), approved, prior)
