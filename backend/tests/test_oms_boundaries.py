@@ -148,3 +148,32 @@ def test_engine_and_minute_dependencies():
         assert not isinstance(node, ast.Import)
     source = Path(minute_model.__file__).read_text()
     assert all(word not in source for word in ("workflow", "sl_policy", "m.Revision"))
+
+
+def test_resume_requires_matching_cursor_and_gap_policy():
+    from alerts.capabilities.context import CapabilityError
+    from alerts.simulation.minute_model import MODEL
+    from alerts.simulation.sessions import require_checkpoint
+
+    terms = dict(symbol="EURUSD", balance=10000, model=MODEL, allow_gaps=True)
+    view = dict(at=60000, playback=terms)
+    checkpoint = dict(
+        schema=1, at=60000, quotes={}, minutes="m", oms="o", broker="b", practice=terms
+    )
+    require_checkpoint(checkpoint, view, True)
+    for field in checkpoint:
+        with pytest.raises(CapabilityError, match=field):
+            require_checkpoint({k: v for k, v in checkpoint.items() if k != field}, view, True)
+    for field in terms:
+        with pytest.raises(CapabilityError, match=field):
+            require_checkpoint(
+                dict(checkpoint, practice={k: v for k, v in terms.items() if k != field}),
+                view,
+                True,
+            )
+    with pytest.raises(CapabilityError, match="allow_gaps"):
+        require_checkpoint(dict(checkpoint, practice=dict(terms, allow_gaps=False)), view, True)
+    with pytest.raises(CapabilityError, match="at"):
+        require_checkpoint(dict(checkpoint, at=120000), view, True)
+    with pytest.raises(CapabilityError, match="practice"):
+        require_checkpoint(checkpoint, view, False)

@@ -110,6 +110,36 @@ def digest_params(params):
     return hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()
 
 
+def require_checkpoint(checkpoint, view, practice):
+    """Only resume from evidence saved with this cursor. Inspection stays read-only."""
+    def incompatible(field):
+        reject("SIMULATION_INVALID", f"检查点缺少或不匹配 {field}，无法续跑，原记录保留")
+
+    if not isinstance(checkpoint, dict) or checkpoint.get("schema") != 1:
+        incompatible("schema")
+    for field in ("oms", "broker", "minutes"):
+        if not isinstance(checkpoint.get(field), str) or not checkpoint[field]:
+            incompatible(field)
+    if not isinstance(checkpoint.get("quotes"), dict):
+        incompatible("quotes")
+    if type(checkpoint.get("at")) is not int or checkpoint["at"] != view.get("at"):
+        incompatible("at")
+    saved = checkpoint.get("practice")
+    if "practice" not in checkpoint or (not practice and saved is not None):
+        incompatible("practice")
+    if practice:
+        config = view.get("playback")
+        if not isinstance(saved, dict) or not isinstance(config, dict):
+            incompatible("playback")
+        for field in ("symbol", "balance", "model"):
+            if field not in saved or saved[field] != config.get(field):
+                incompatible(field)
+        if "allow_gaps" not in saved or saved["allow_gaps"] is not config.get("allow_gaps", False):
+            incompatible("allow_gaps")
+        if saved.get("gaps", {}) != config.get("gaps", {}):
+            incompatible("gaps")
+
+
 def run(ctx, q, *, practice=False):
     from . import playback
 
@@ -196,6 +226,8 @@ def run(ctx, q, *, practice=False):
             if len(row.receipts) >= 500 and q.action != "end":
                 reject("LIMIT", "模拟操作达到上限，请结束并保存结果")
             checkpoint, receipts, view, owner = row.checkpoint, row.receipts, row.view, row.owner
+            if q.action not in {"end", "pause", "share"}:
+                require_checkpoint(checkpoint, view, practice)
         elif q.action != "create":
             reject()
         else:

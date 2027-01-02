@@ -115,3 +115,21 @@ def test_agent_share_revocation_and_racing_controls(database, monkeypatch):
         db.get(AgentCredential, ctx.token_hash).revoked_at = now_ms()
     with pytest.raises(CapabilityError):
         run(ctx, pause)
+
+
+def test_incomplete_checkpoint_preserves_read_only_view(database, monkeypatch):
+    monkeypatch.setattr(settings, "oms_development_simulation", True)
+    created = run(None, SimulationRequest(action="create", version=0, idempotency_key="restore"))
+    ids = {k: created[k] for k in ("account_id", "session_id", "version")}
+    with database.begin() as db:
+        row = db.get(m.Simulation, ids["session_id"])
+        row.checkpoint = {k: v for k, v in row.checkpoint.items() if k != "at"}
+        saved = row.checkpoint
+    view = run(None, SimulationRequest(**ids, action="inspect", idempotency_key="inspect"))
+    assert view["version"] == created["version"]
+    with pytest.raises(CapabilityError, match="无法续跑"):
+        run(None, SimulationRequest(**ids, action="quote", idempotency_key="quote",
+                                    params=dict(bid="1.10000", ask="1.10010")))
+    with database.begin() as db:
+        row = db.get(m.Simulation, ids["session_id"])
+        assert row.version == ids["version"] and row.checkpoint == saved
