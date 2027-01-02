@@ -14,6 +14,8 @@ DIRECTORY = {"L04": "联合额度与归属", "L05": "未决与保护优先", "L0
 
 
 def capture_account(db, acct, q):
+    from .current import rolling_issue
+
     if not compatible(db, acct, q.snapshot):
         fail("VERSION_CONFLICT", "账户快照已变化，请刷新")
     at = st.now_ms()
@@ -47,6 +49,11 @@ def capture_account(db, acct, q):
             )
         )
         data = freeze(db, acct, target, at=at, namespace=f"{i + 1}-", ownership=covered)
+        if not data["missing"] and all(
+            o["status"] == "pending" for o in data.get("current", {}).get("orders", [])
+        ):
+            if issue := rolling_issue(data):
+                data["missing"].append(issue)
         blockers.update(data["check"]["blockers"])
         coverage.append(
             dict(

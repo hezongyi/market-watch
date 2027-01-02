@@ -307,7 +307,40 @@ def test_current_approval_roundtrip(setup_watch, initial, current, monkeypatch):
     "value", [None, {}, [[True, 2]], [[2, 1]], [[2, 5], [4, 7]], [[2, 9]], [[1, 2]] * 9]
 )
 def test_invalid_approval_history(value):
-    from alerts.simulation.current import approved_history
+    from alerts.trading.execution_inputs import ApprovedHistory
 
     with pytest.raises(ValueError):
-        approved_history(dict(history_gaps=value, started_at=8))
+        ApprovedHistory.read(dict(history_gaps=value, started_at=8))
+
+
+def test_legacy_and_empty_approval_are_distinct():
+    from alerts.trading.execution_inputs import HISTORY_CHANGED, HISTORY_MISSING, ApprovedHistory
+
+    legacy = ApprovedHistory.read({})
+    assert not legacy.bound and legacy.fields() == {}
+    assert legacy.issue([], required=True) == HISTORY_MISSING
+    assert legacy.issue([]) is None
+    signed = ApprovedHistory.read({"history_gaps": []})
+    assert signed.bound and signed.issue([]) is None
+    assert signed.issue([[1, 2]]) == HISTORY_CHANGED
+    raw = dict(history_gaps=[[1, 2]], started_at=3)
+    stored = ApprovedHistory.read(raw)
+    raw["history_gaps"][0][0] = 0
+    stored.fields()["history_gaps"].clear()
+    assert stored.issue([[1, 2]]) is None
+
+
+def test_legacy_frozen_validation_cannot_claim_signed_watch():
+    from alerts.simulation.current import rolling_issue
+    from alerts.trading.execution_inputs import HISTORY_MISSING
+
+    value = dict(watch_v1=True, started_at=30)
+    data = dict(
+        check=dict(watch_history=True, history_gaps=[]),
+        current=dict(facts={st.Preference.__tablename__: [dict(value=value)]}),
+    )
+    assert rolling_issue(data) == HISTORY_MISSING
+    value["history_gaps"] = []
+    assert rolling_issue(data) is None
+    value.clear()
+    assert rolling_issue(data) is None

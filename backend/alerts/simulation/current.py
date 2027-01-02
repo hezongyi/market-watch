@@ -9,6 +9,7 @@ from ..trading import models as m
 from ..trading import schemas as s
 from ..trading.domain import digest
 from ..trading.entry_preparation import prepared
+from ..trading.execution_inputs import ApprovedHistory
 from .example import ACCOUNT
 
 # New ORM columns and unrecognized JSON extensions never enter the frozen input.
@@ -40,24 +41,6 @@ cancel refused breach resizing cursor threshold quote_side source exit_triggered
 previous_ticket remaining_ticket tickets pending_tickets expected_order_hash direction generation
 """.split()
 )
-
-
-def approved_history(value):
-    """Only allow a bounded copy of the signed intervals, never arbitrary JSON extensions."""
-    gaps = value["history_gaps"]
-    if not isinstance(gaps, list) or len(gaps) > 8:
-        raise ValueError("Invalid approval history")
-    copied = []
-    for pair in gaps:
-        if not isinstance(pair, list) or len(pair) != 2 or any(type(t) is not int for t in pair):
-            raise ValueError("Invalid history interval")
-        left, right = pair
-        if not (0 < left < right <= value["started_at"] and right - left <= 74 * 3600000) or (
-            copied and left < copied[-1][1]
-        ):
-            raise ValueError("Invalid history interval bounds")
-        copied.append([left, right])
-    return copied
 
 
 def capture(db, acct, row, data, *, namespace=""):
@@ -171,7 +154,7 @@ def capture(db, acct, row, data, *, namespace=""):
             fields = {k: clean(getattr(item, k), k) for k in TABLES[table].split()}
             if table is Preference and "history_gaps" in item.value:
                 try:
-                    fields["value"]["history_gaps"] = approved_history(item.value)
+                    fields["value"].update(ApprovedHistory.read(item.value).fields())
                 except (ValueError, TypeError):
                     data["missing"].append("审批历史缺口记录无效，请核对原计划")
                     return
@@ -200,8 +183,15 @@ def capture(db, acct, row, data, *, namespace=""):
     return tickets.intersection(by_ticket)
 
 
-def rolling_basis(data):
-    return data["facts"][Preference.__tablename__][0]["value"]
+def rolling_issue(data):
+    current = data.get("current")
+    check = data.get("check", {})
+    if not current or not check.get("watch_history"):
+        return None
+    basis = current["facts"][Preference.__tablename__][0]["value"]
+    return ApprovedHistory.read(basis).issue(
+        check.get("history_gaps"), required=basis.get("watch_v1")
+    )
 
 
 def restore(db, data, spec):
