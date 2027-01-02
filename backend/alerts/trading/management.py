@@ -673,8 +673,8 @@ def tick(db, acct):
                     consume_group(db, acct, plan, step, current["consume"])
                     continue
             elif step.condition.kind in {"at_or_above", "at_or_below"}:
-                from .position_watch import level_observation
                 from .entry_session import management_wait
+                from .position_watch import level_observation
 
                 quote = acct.snapshot.get("quotes", {}).get(step.intent.symbol)
                 if not quote or not 0 <= now_ms() - quote["observed_at"] <= 15000:

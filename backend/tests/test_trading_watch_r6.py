@@ -476,6 +476,7 @@ def test_watch_signed_entry(database, account_id, broker, monkeypatch, frame, bu
 def verify_history_exit(database, account_id, broker, pid, tickets):
     """Replay broker-side TP history, including repeated checks after the final exit."""
     from alerts.trading import bridge
+
     from adapters.mt4.agent.journal import canonical
 
     for remaining in (2, 1, 0):

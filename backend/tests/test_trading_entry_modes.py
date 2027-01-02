@@ -1183,8 +1183,8 @@ def test_watch_append_r_after_pending_fill(database, account_id, tmp_path, monke
             approved_version=1, digest=saved["digest"], review_digest=check["review_digest"],
             idempotency_key="apply-r"))
         if closed:
-            from alerts.trading import workflow, workflow_issues, broker_sessions
             from alerts.storage import Preference
+            from alerts.trading import broker_sessions, workflow, workflow_issues
             management.tick(db, acct)
             db.flush()
             at = now_ms()
