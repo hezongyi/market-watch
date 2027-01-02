@@ -5,6 +5,7 @@ from decimal import Decimal
 from ..composite_series import period
 from ..domain import Calendar, scheduled_open
 from ..storage import instant
+from ..trading.market_inputs import HistoryPolicy, MarketInputs
 from ..trading.schemas import Snapshot
 
 
@@ -16,6 +17,9 @@ class Tape:
         self.listeners = []
         self.breaks = []
         self._closed = {}
+
+    def session_info(self, policy=HistoryPolicy.ACCOUNT):
+        return {"oms_market": MarketInputs(self, policy)}
 
     def advance(self, at):
         if type(at) is not int or at < self.at:

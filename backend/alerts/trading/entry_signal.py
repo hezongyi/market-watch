@@ -3,7 +3,9 @@
 from decimal import ROUND_FLOOR, Decimal
 
 from .domain import fail
-from .order_target import price
+from .market_inputs import HistoryPolicy, market_inputs
+from .pricing import check_pending_side as check_pending_side
+from .pricing import price, rolling_price
 
 
 def threshold(base, direction, rule, *, atr=None, multiplier=None):
@@ -202,10 +204,10 @@ def trend_threshold(db, source, bar, line, at):
 def watch_history(db, acct, symbol, source):
     from .watch_policy import enabled
 
-    feed = db.info.get("simulation_feed") if db is not None else None
+    policy = market_inputs(db).policy
     return (enabled(acct) and symbol in {"EURUSD", "USDCAD"}
             and source.calendar == "ny17" and source.timeframe in {"H1", "H4", "D1"}
-            and not source.multiplier and not getattr(feed, "strict_practice", False))
+            and not source.multiplier and policy is not HistoryPolicy.STRICT)
 
 
 def rolling_target(db, source, bars, at, rule, observed=False):
@@ -220,12 +222,7 @@ def rolling_target(db, source, bars, at, rule, observed=False):
     bar = rows[-1]
     require_close_tail(db, source, {"bar": bar})
     raw = trend_threshold(db, source, bar, level, at)
-    target = price(raw, rule, up=source.direction == "above")
-    if Decimal(target) <= 0:
-        fail("PRICE_STEP", "挂单目标必须为正")
-    return dict(price=target, line=format(level, "f"), offset=format(raw - level, "f"),
-                reference_end=bar["end"], revision_id=source.revision_id,
-                **({"history_gaps": gaps} if observed else {}))
+    return rolling_price(level, raw, rule, source.direction, bar["end"], source.revision_id, gaps)
 
 
 def trend_cross(db, source, symbol, end, at, rule):
@@ -343,8 +340,8 @@ def require_close_tail(db, source, sample):
     last = next(iter(reversed(list(scheduled_bars(db, minute, bar["start"], bar["end"])))), None)
     if not last:
         fail("ANALYSIS_INPUT_PENDING", "等待尾分钟日历确认")
-    feed = db.info.get("simulation_feed")
-    if feed is not None and db.get_bind().dialect.name == "sqlite":
+    feed = market_inputs(db).feed
+    if feed is not None:
         from ..storage import CompositeRevision
 
         revision = db.get(CompositeRevision, source.revision_id)
@@ -774,19 +771,6 @@ def summary(spec):
     return dict(**({"quality":quality} if quality else {}),basis=basis, side=side, symbol=intent["symbol"], timeframe=frame,
                 trigger="close" if close else "intrabar", deadline=spec.get("entry_deadline"),
                 text=f"{frame+' ' if frame else ''}{trigger} {level} · {execution}{action}")
-
-
-def check_pending_side(payload, quote, at):
-    from .domain import FRESH_MS
-
-    kind = payload["order_type"]
-    if not quote or not 0 <= at - quote["observed_at"] <= FRESH_MS:
-        fail("QUOTE_STALE", "等待券商报价")
-    market = Decimal(quote["ask" if kind.startswith("buy") else "bid"])
-    target = Decimal(payload["price"])
-    if ((kind in {"buy_limit", "sell_stop"} and market <= target)
-            or (kind in {"buy_stop", "sell_limit"} and market >= target)):
-        fail("ENTRY_LEVEL_PASSED", "报价已到达或越过挂单价，请重新审阅")
 
 
 def verify_capture_reference(db, source, signal, at):

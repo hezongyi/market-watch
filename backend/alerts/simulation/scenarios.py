@@ -79,7 +79,7 @@ class Scenario(Runtime):
             raise ValueError("Invalid reserved exposure")
         self.engine = engine if engine is not None else create_engine("sqlite://")
         self.factory = sessionmaker(
-            self.engine, expire_on_commit=False, info={"simulation_feed": self.tape}
+            self.engine, expire_on_commit=False, info=self.tape.session_info()
         )
 
     def baseline(self):

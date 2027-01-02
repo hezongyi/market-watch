@@ -45,7 +45,9 @@ def capture_candidate(db, row, version, data):
 
 
 def preview_candidate(db, data):
-    if db.get_bind().dialect.name != "sqlite" or not db.info.get("simulation_feed"):
+    from ..trading.market_inputs import market_inputs
+
+    if market_inputs(db).feed is None:
         raise RuntimeError("Sandbox required")
     acct = service.account(db, ACCOUNT)
     plan = db.get(m.Plan, data["plan_id"])

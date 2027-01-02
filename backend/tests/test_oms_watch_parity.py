@@ -68,7 +68,7 @@ def setup_watch(monkeypatch):
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
     st.bootstrap(engine)
-    factory = sessionmaker(engine, expire_on_commit=False, info={"simulation_feed": tape})
+    factory = sessionmaker(engine, expire_on_commit=False, info=tape.session_info())
     local = st._local_session.set(factory)
     first, last = at("2026-12-25T06:00"), at("2026-12-28T14:00")
     minutes = [
@@ -103,7 +103,11 @@ def setup_watch(monkeypatch):
 @pytest.mark.parametrize("mode", ["demo", "live", "practice"])
 def test_watch_parity(setup_watch, mode):
     rt, spec = setup_watch("demo" if mode == "practice" else mode)
-    rt.tape.allow_gaps = mode == "practice"
+    if mode == "practice":
+        from alerts.trading.market_inputs import HistoryPolicy
+
+        rt.tape.allow_gaps = True
+        rt.factory.configure(info=rt.tape.session_info(HistoryPolicy.ESTIMATE))
     with rt.factory.begin() as db:
         pid = start(db, spec)
         prep = entry_preparation.prepared(db, db.get(m.Plan, pid))

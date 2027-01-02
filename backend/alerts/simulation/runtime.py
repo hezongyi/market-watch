@@ -14,6 +14,7 @@ from .. import storage as st
 from ..config import settings
 from ..domain import Calendar, scheduled_open
 from ..trading import models as m
+from ..trading.market_inputs import HistoryPolicy
 from .example import ACCOUNT, HOUR, START, heartbeat, seed, step, sync
 from .market import Tape, synthetic_snapshot
 from .terminal import VirtualTerminal
@@ -73,7 +74,9 @@ class Runtime:
             and self.practice["symbol"] == "EURUSD"
         )
         self.tape.allow_gaps = bool(self.modeled and self.practice.get("allow_gaps"))
-        self.tape.strict_practice = self.modeled and not self.tape.allow_gaps
+        policy = HistoryPolicy.ACCOUNT
+        if self.modeled:
+            policy = HistoryPolicy.ESTIMATE if self.tape.allow_gaps else HistoryPolicy.STRICT
         if self.tape.allow_gaps and not checkpoint:
             from .minute_model import record_gap
 
@@ -101,7 +104,7 @@ class Runtime:
         self.terminal = VirtualTerminal(self.tape, snap, "broker")
         self.engine = create_engine("sqlite:///oms")
         self.factory = sessionmaker(
-            self.engine, expire_on_commit=False, info={"simulation_feed": self.tape}
+            self.engine, expire_on_commit=False, info=self.tape.session_info(policy)
         )
         if not checkpoint:
             st.bootstrap(self.engine)

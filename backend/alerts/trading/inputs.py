@@ -5,11 +5,13 @@ from decimal import Decimal
 from ..storage import CompositeRevision, HistoryVersion, MarketComposite
 from .conditions import atr_threshold
 from .domain import fail
+from .market_inputs import market_inputs
 
 
 def observation(db, revision, at):
-    if db.info.get("simulation_feed") is not None and db.get_bind().dialect.name == "sqlite":
-        return db.info["simulation_feed"].observation(revision, at), False
+    feed = market_inputs(db).feed
+    if feed is not None:
+        return feed.observation(revision, at), False
     from ..composite_quotes import live_snapshot
     from ..price_alert_evaluator import eligibility
     from ..storage import MarketDataset, RealtimeMapping

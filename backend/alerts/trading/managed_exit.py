@@ -8,6 +8,8 @@ from ..capabilities.context import CapabilityError
 from ..storage import CompositePreparation, CompositeRevision, Instrument, MarketComposite
 from .domain import FRESH_MS, fail
 from .market_basis import level_quote
+from .market_inputs import HistoryPolicy, market_inputs
+from .pricing import check_trend_grid, confirmed_observation, trend_price
 
 LEVELS = {"at_or_above", "at_or_below"}
 
@@ -29,8 +31,9 @@ def candles(db, source, symbol, at, count, *, before=None):
             or revision.rules["aggregation_calendar"] != source.calendar
             or instrument.symbol.replace("_", "").replace("/", "") != symbol):
         fail("SOURCE_BINDING_CHANGED", "已批准行情、品种或日界线无法核对")
-    if db.info.get("simulation_feed") is not None and db.get_bind().dialect.name == "sqlite":
-        bars = db.info["simulation_feed"].closed(symbol, source.timeframe, at)
+    feed = market_inputs(db).feed
+    if feed is not None:
+        bars = feed.closed(symbol, source.timeframe, at)
         return [bar for bar in bars if before is None or bar["start"] < before][-count:]
     if not db.get(CompositePreparation, revision.id):
         fail("ANALYSIS_INPUT_PENDING", "等待确认行情准备完成")
@@ -51,41 +54,6 @@ def candles_covering(db, source, symbol, at, start):
             break
         bars = previous + bars
     return bars
-
-
-def trend_price(bars, points, *, project_next=False):
-    from ..chart_alert_domain import Line, LinePoint, line_value
-
-    starts = {bar["start"]: i for i, bar in enumerate(bars)}
-    anchors = []
-    for point in points:
-        index = starts.get(point.start)
-        if index is None or bars[index].get("source_confirmed") is not True:
-            fail("DRAWING_BINDING_CHANGED", "画线锚点必须对应已确认 K 线")
-        price = Decimal(point.price)
-        if point.field != "price" and price != Decimal(str(bars[index][point.field])):
-            fail("DRAWING_BINDING_CHANGED", "画线锚点价格与确认行情不一致")
-        anchors.append(LinePoint(time=point.start, index=index, price=price))
-    if any(bar.get("source_confirmed") is not True for bar in bars[anchors[0].index:]):
-        fail("ANALYSIS_INPUT_PENDING", "等待画线跨度内行情确认")
-    line = Line(kind="trend_line", points=anchors, extend_right=True)
-    return line_value(line, len(bars) if project_next else len(bars) - 1)
-
-
-def check_trend_grid(points, tick):
-    if (tick <= 0 or len(points) != 2 or points[0].start >= points[1].start
-            or any(Decimal(p.price) <= 0 or Decimal(p.price) % tick for p in points)):
-        fail("DRAWING_BINDING_CHANGED", "请按合约最小变动价位选择两个先后有序的锚点")
-
-
-def confirmed_observation(bar, at):
-    if (bar.get("source_confirmed") is not True or bar.get("session_conflict")
-            or bar.get("time_closed") is False or not bar["start"] < bar["end"] <= at):
-        return False
-    return bar.get("complete") is True or (
-        bar.get("complete") is False and bar.get("time_closed") is True
-        and bar["end"] - bar["start"] > 60_000 and (bar.get("observed_minutes") or 0) > 0
-    )
 
 
 def review_reference(db, source, bars, offset, at):
@@ -124,8 +92,7 @@ def trend_window(db, source, bars, points, at, *, drawing=False, history_gaps=No
     # Drawing projects over observed bars. Review still checks missing scheduled periods.
     if not drawing:
         # Only the isolated minute teaching model may project over observed bars.
-        estimated = (db is not None and getattr(db.info.get("simulation_feed"), "allow_gaps", False)
-                     and db.get_bind().dialect.name == "sqlite")
+        estimated = market_inputs(db).policy is HistoryPolicy.ESTIMATE
         for a, b in zip(rows, rows[1:]):
             if estimated or a["end"] >= b["start"]:
                 continue

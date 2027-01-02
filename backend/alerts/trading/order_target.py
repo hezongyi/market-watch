@@ -1,12 +1,13 @@
 """Translate approved reference levels to broker-executable targets."""
 from datetime import datetime, timezone
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_FLOOR, Decimal
 
 from sqlalchemy import select
 
 from . import models as m
 from .domain import fail
 from .money import usd_tick_value
+from .pricing import price as price
 
 
 def contract(acct, intent):
@@ -14,15 +15,6 @@ def contract(acct, intent):
         if rule["symbol"] == intent.symbol and rule["version"] == intent.rule_version:
             return rule
     fail("INSTRUMENT_CHANGED", "Approved broker contract unavailable")
-
-
-def price(value, rule, *, up):
-    step = Decimal(rule["tick_size"])
-    amount = Decimal(value)
-    if amount % step == 0 and amount.as_tuple().exponent >= -10:
-        return format(amount, "f")
-    units = (amount / step).to_integral_value(rounding=ROUND_CEILING if up else ROUND_FLOOR)
-    return format(units * step, "f")
 
 
 def risk_size(acct, intent, entry, stop, at):
