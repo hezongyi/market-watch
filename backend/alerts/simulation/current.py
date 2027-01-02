@@ -42,6 +42,24 @@ previous_ticket remaining_ticket tickets pending_tickets expected_order_hash dir
 )
 
 
+def approved_history(value):
+    """Only allow a bounded copy of the signed intervals, never arbitrary JSON extensions."""
+    gaps = value["history_gaps"]
+    if not isinstance(gaps, list) or len(gaps) > 8:
+        raise ValueError("Invalid approval history")
+    copied = []
+    for pair in gaps:
+        if not isinstance(pair, list) or len(pair) != 2 or any(type(t) is not int for t in pair):
+            raise ValueError("Invalid history interval")
+        left, right = pair
+        if not (0 < left < right <= value["started_at"] and right - left <= 74 * 3600000) or (
+            copied and left < copied[-1][1]
+        ):
+            raise ValueError("Invalid history interval bounds")
+        copied.append([left, right])
+    return copied
+
+
 def capture(db, acct, row, data, *, namespace=""):
     from ..capabilities.context import CapabilityError
     from ..trading.watch_scope import current
@@ -151,6 +169,12 @@ def capture(db, acct, row, data, *, namespace=""):
         records = facts[table.__tablename__] = []
         for item in items:
             fields = {k: clean(getattr(item, k), k) for k in TABLES[table].split()}
+            if table is Preference and "history_gaps" in item.value:
+                try:
+                    fields["value"]["history_gaps"] = approved_history(item.value)
+                except (ValueError, TypeError):
+                    data["missing"].append("审批历史缺口记录无效，请核对原计划")
+                    return
             if table is m.Command:
                 fields["intent_hash"] = digest(fields["payload"])
                 fields["request_id"] = "simulation-" + fields["id"]
@@ -174,6 +198,10 @@ def capture(db, acct, row, data, *, namespace=""):
     )
 
     return tickets.intersection(by_ticket)
+
+
+def rolling_basis(data):
+    return data["facts"][Preference.__tablename__][0]["value"]
 
 
 def restore(db, data, spec):

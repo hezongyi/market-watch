@@ -18,6 +18,7 @@ from alerts.trading import models as m
 from alerts.trading.managed_exit import historical_break
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 
 def at(value):
@@ -63,7 +64,9 @@ def setup_watch(monkeypatch):
         monkeypatch.setattr(settings, key, frozenset({ACCOUNT}))
     tape = Tape(0)
     clock = st._simulation_clock.set(tape)
-    engine = create_engine("sqlite://")
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
     st.bootstrap(engine)
     factory = sessionmaker(engine, expire_on_commit=False, info={"simulation_feed": tape})
     local = st._local_session.set(factory)
@@ -218,3 +221,93 @@ def test_revoked_watch_does_not_enable_legacy_entry(setup_watch, monkeypatch):
         for draft in (True, False):
             with pytest.raises(CapabilityError, match="新版触价挂单"):
                 touch.admit(acct, legacy, draft=draft)
+
+
+def set_history(rt, history):
+    from alerts.domain import Calendar, scheduled_open
+
+    first, last = at("2026-12-25T06:00"), rt.tape.at
+    rows = [
+        bar(i)
+        for i in range(first, last, 60000)
+        if scheduled_open(st.instant(i), Calendar.NY17)
+        and (
+            history == "full"
+            or i < first + 8 * HOUR
+            or i >= last - (4 if history == "recent" else 8) * HOUR
+        )
+    ]
+    rt.tape.minutes.clear()
+    rt.tape._closed.clear()
+    load_prefix(rt.tape, dict(symbol="EURUSD", at=last, bars=rows))
+
+
+@pytest.mark.parametrize(
+    "initial,current", [("full", "full"), ("gap", "gap"), ("gap", "full"), ("full", "gap")]
+)
+def test_current_approval_roundtrip(setup_watch, initial, current, monkeypatch):
+    monkeypatch.setattr(settings, "oms_ticket_terms", settings.oms_ticket_terms)
+    from alerts.simulation.freeze import freeze, stamp
+    from alerts.simulation.jobs import Request
+    from alerts.simulation.scenarios import exercise, scenario
+    from alerts.trading import schemas, trend_pending
+    from fastapi.encoders import jsonable_encoder
+
+    rt, spec = setup_watch("demo")
+    spec["steps"][0]["condition"]["signal"]["points"][1]["price"] = "1.09795"
+    set_history(rt, initial)
+    with rt.factory.begin() as db:
+        pid = start(db, spec)
+    rt.pump()
+    before = rt.terminal.snapshot()["orders"]
+    assert len(before) == 3
+    set_history(rt, current)
+    with rt.factory.begin() as db:
+        acct = service.account(db, ACCOUNT)
+        approved = entry_preparation.prepared(db, db.get(m.Plan, pid)).value["history_gaps"]
+        request = Request(
+            account_id=ACCOUNT,
+            plan_id=pid,
+            version=1,
+            snapshot=stamp(acct),
+            origin="current",
+            idempotency_key="current",
+        )
+        frozen = jsonable_encoder(freeze(db, acct, request))
+    assert not frozen["missing"]
+    assert (frozen["check"]["history_gaps"] == approved) == (initial == current)
+    with scenario(frozen) as copy:
+        copy.initialize(pump=False)
+        with copy.factory.begin() as db:
+            row = db.get(m.Plan, pid)
+            assert entry_preparation.prepared(db, row).value["history_gaps"] == approved
+            plan = schemas.PlanSpec.model_validate(db.get(m.Revision, (pid, 1)).spec)
+            args = db, service.account(db, ACCOUNT), row, plan, plan.steps[0], copy.tape.at
+            if initial == current:
+                assert trend_pending.target(*args)[0]["price"] == (
+                    "1.09760" if initial == "full" else "1.09780"
+                )
+            else:
+                with pytest.raises(CapabilityError, match="历史缺口已变化"):
+                    trend_pending.target(*args)
+        copy.record()
+        result = exercise(copy, "Q02")
+        assert result["outcome"] == ("passed" if initial == current else "unknown"), result[
+            "reason"
+        ]
+        if initial != current:
+            assert "重新审阅" in result["reason"]
+            assert not any(frame["actions"] for frame in copy.trace)
+    assert rt.terminal.snapshot()["orders"] == before
+    with rt.factory.begin() as db:
+        assert db.query(m.Command).count() == 3
+
+
+@pytest.mark.parametrize(
+    "value", [None, {}, [[True, 2]], [[2, 1]], [[2, 5], [4, 7]], [[2, 9]], [[1, 2]] * 9]
+)
+def test_invalid_approval_history(value):
+    from alerts.simulation.current import approved_history
+
+    with pytest.raises(ValueError):
+        approved_history(dict(history_gaps=value, started_at=8))

@@ -323,6 +323,18 @@ def exercise(run, code):
             return result("failed", "券商挂单有效期或止盈不符")
         return result("passed", "分票、总量、持续有效及逐票保护一致")
     if code == "Q02":
+        if run.data.get("current") and run.data.get("check", {}).get("watch_history"):
+            from .current import rolling_basis
+
+            basis = rolling_basis(run.data["current"])
+            if basis.get("watch_v1") and "history_gaps" not in basis:
+                return result("unknown", "缺少审批时的历史缺口记录，请核对原计划")
+            if "history_gaps" in basis and basis["history_gaps"] != run.data["check"].get(
+                "history_gaps"
+            ):
+                if any(frame["actions"] for frame in run.trace):
+                    return result("failed", "历史缺口变化后仍派发了交易动作")
+                return result("unknown", "历史缺口已变化，请重新审阅趋势线")
         source = run.spec["steps"][0]["condition"]["signal"]
         if source.get("multiplier"):
             return result("unknown", "缺少独立确认的 ATR 偏移序列")
