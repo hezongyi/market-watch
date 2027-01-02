@@ -976,6 +976,7 @@ const server = http.createServer(async (req, res) => {
    await expect(page.locator('.oms-validation')).not.toContainText('账户联合演练');
    await page.locator('.oms-validation').getByText(/EURUSD/).first().click();
    await expect(page.locator('.oms-validation')).toContainText('已核对平仓');
+   active.workflow={...wf,controls_enabled:true};
    await page.goto('http://127.0.0.1:'+server.address().port+'/m/trading');
    await trade.getByRole('tab',{name:'计划',exact:true}).click();
    await trade.locator('[data-trading-group=watch] .oms-ticket-card').click();

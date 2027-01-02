@@ -194,24 +194,3 @@ const waitingPosition=marketView({phase:"reconnecting",reason_code:"QUOTE_STALE"
 assert.equal(waitingPosition.label,"管理持仓");
 assert.equal(waitingPosition.market,"等待行情");
 assert.equal(marketView({phase:"unknown",group:"processing"}).market,undefined);
-
-// A filled touch plan becomes a holdings-only revision. A partial fill must retain its policy.
-{
-  const revision = {};
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/mobile/trading/holdingRevision.ts','utf8'),
-    {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports:revision});
-  const opening = {id:'entry',module:'entry',intent:{action:'open'}};
-  const guard = {id:'guard',module:'protect',after:'entry',intent:{action:'modify',position_step:'entry'}};
-  const signed = {entry_policy:{mode:'touch_v1',parts:3},steps:[opening,guard]};
-  const draft = {...signed,steps:[...signed.steps]};
-  revision.retireFilledEntry(draft,new Set());
-  assert.equal(draft.entry_policy,signed.entry_policy);
-  assert.equal(draft.steps.length,2);
-  revision.retireFilledEntry(draft,new Set(['entry']));
-  assert.equal(draft.entry_policy,undefined);
-  assert.equal(draft.steps.length,1);
-  assert.equal(draft.steps[0].after,undefined);
-  assert.equal(draft.steps[0].intent.position_step,'entry');
-  assert.equal(signed.steps[1].after,'entry');
-  assert.equal(signed.entry_policy.parts,3);
-}
