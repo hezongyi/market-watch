@@ -783,7 +783,10 @@ def test_guard_settlement_survives_handoff_and_restart(database, account_id, mon
             if outcome in {"both_ready", "only_wider"}:
                 # H1 is locally too close; H4 can be registered. H1 may
                 # become eligible again just before final dispatch.
-                monkeypatch.setattr(management, "now_ms", lambda: end+8000)
+                # Advance past the 5s recheck interval from the first pass.
+                # Setup time since candle close varies on hosted runners.
+                recheck = now_ms() + 5_000
+                monkeypatch.setattr(management, "now_ms", lambda: recheck)
                 management.tick(db,acct)
                 assert len(list(db.scalars(select(m.Command))))==2
                 if outcome == "both_ready":

@@ -1,9 +1,31 @@
+from bisect import bisect_right
+
 import pytest
 from alerts import api as api_module
 from alerts import storage
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+
+# Run 53152083026 reached the end of history and price alerts at about
+# 13 and 27 minutes. Keep each module together, including parametrized cases.
+CI_BOUNDARIES = ("test_i", "test_pricing")
+
+
+def pytest_addoption(parser):
+    parser.addoption("--ci-shard", type=int, choices=range(1, len(CI_BOUNDARIES) + 2))
+
+
+def pytest_collection_modifyitems(config, items):
+    shard = config.getoption("--ci-shard")
+    if shard is None:
+        return
+    selected, deselected = [], []
+    for item in items:
+        owner = 1 + bisect_right(CI_BOUNDARIES, item.path.name)
+        (selected if owner == shard else deselected).append(item)
+    config.hook.pytest_deselected(items=deselected)
+    items[:] = selected
 
 
 @pytest.fixture
