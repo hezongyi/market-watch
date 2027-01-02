@@ -110,12 +110,17 @@ def rules(runtime):
     return protections, waiting
 
 
+def record_gap(practice, t, phase):
+    stats = practice.setdefault("gaps", {}).setdefault(phase, {"first": t, "minutes": 0})
+    stats.update(last=t, minutes=stats["minutes"] + 1)
+
+
 def advance(runtime, page):
     tape = runtime.tape
     actions = []
     protections, waiting = rules(runtime)
 
-    def stop(t, reason):
+    def sync_quote(t):
         from .example import heartbeat, sync
 
         q = tape.quotes["EURUSD"]
@@ -124,6 +129,9 @@ def advance(runtime, page):
         with runtime.factory.begin() as db:
             heartbeat(db)
             sync(db, runtime.terminal)
+
+    def stop(t, reason):
+        sync_quote(t)
         return actions, dict(at=t, reason=reason)
 
     bars = {b["start"]: b for b in page["bars"]}
@@ -132,6 +140,12 @@ def advance(runtime, page):
         if not scheduled_open(st.instant(t), Calendar.NY17):
             if bar:
                 return stop(t, "行情与交易时段冲突，无法判断")
+            tape.advance(t + MINUTE)
+            continue
+        if not bar and getattr(tape, "allow_gaps", False):
+            if t - MINUTE in bars:
+                sync_quote(t)
+            record_gap(runtime.practice, t, "play")
             tape.advance(t + MINUTE)
             continue
         if not bar:

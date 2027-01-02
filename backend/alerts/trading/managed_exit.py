@@ -109,8 +109,11 @@ def trend_window(db, source, bars, points, at, *, drawing=False):
         fail("ANALYSIS_INPUT_PENDING", "趋势线区间有冲突或未确认的交易柱")
     # Drawing projects over observed bars. Review still checks missing scheduled periods.
     if not drawing:
+        # Only the isolated minute teaching model may project over observed bars.
+        estimated = (db is not None and getattr(db.info.get("simulation_feed"), "allow_gaps", False)
+                     and db.get_bind().dialect.name == "sqlite")
         for a, b in zip(rows, rows[1:]):
-            if a["end"] < b["start"] and next(scheduled_bars(db,source,a["end"],b["start"]),None):
+            if not estimated and a["end"] < b["start"] and next(scheduled_bars(db,source,a["end"],b["start"]),None):
                 fail("ANALYSIS_INPUT_PENDING", "趋势线区间缺少交易柱")
         check_latest_period(db, source, rows[-1], at)
     value = trend_price(rows, points)

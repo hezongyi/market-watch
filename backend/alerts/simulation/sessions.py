@@ -258,6 +258,8 @@ def run(ctx, q, *, practice=False):
         )
         if practice:
             view["archive"] = output.pop("archive")
+            if config.get("allow_gaps"):
+                config["gaps"] = checkpoint["practice"].get("gaps", {})
             if stopped := output.pop("blocked", None):
                 config.update(blocked=stopped, last_bar=checkpoint["at"])
         response = output

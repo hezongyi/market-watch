@@ -34,7 +34,7 @@ def decode(value):
 class Runtime:
     def __init__(self, checkpoint, page=None):
         self.practice = (checkpoint or {}).get("practice") or (
-            {k: page.get(k) for k in ("symbol", "balance", "model")} if page else None
+            {k: page.get(k) for k in ("symbol", "balance", "model", "allow_gaps")} if page else None
         )
         self.tape = Tape(0 if self.practice else START - 7 * 24 * HOUR)
         if checkpoint:
@@ -72,6 +72,14 @@ class Runtime:
             and self.practice.get("model") == MODEL
             and self.practice["symbol"] == "EURUSD"
         )
+        self.tape.allow_gaps = bool(self.modeled and self.practice.get("allow_gaps"))
+        if self.tape.allow_gaps and not checkpoint:
+            from .minute_model import record_gap
+
+            for prior, current in zip(page["bars"], page["bars"][1:]):
+                for t in range(prior["end"], current["start"], 60000):
+                    if scheduled_open(st.instant(t), Calendar.NY17):
+                        record_gap(self.practice, t, "prefix")
         if page and not (self.modeled and checkpoint):
             from .playback import load_prefix
 
@@ -100,7 +108,9 @@ class Runtime:
                 seed(
                     db,
                     snap,
-                    self.tape.at - 7 * 24 * HOUR,
+                    min(self.tape.minutes.get(self.practice["symbol"], {}), default=self.tape.at)
+                    if self.practice
+                    else self.tape.at - 7 * 24 * HOUR,
                     at=self.tape.at,
                     symbol=(self.practice or {}).get("symbol", "EURUSD"),
                 )

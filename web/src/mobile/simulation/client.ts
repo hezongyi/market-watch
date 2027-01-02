@@ -9,6 +9,10 @@ import type { PlanBar } from "../trading/PlanCandleChart";
 
 export type Practice = {
   model?: string;
+  allow_gaps?: boolean;
+  gaps?: Partial<
+    Record<"prefix" | "play", { first: number; last: number; minutes: number }>
+  >;
   blocked?: { at: number; reason: string };
   source: string;
   symbol: string;
